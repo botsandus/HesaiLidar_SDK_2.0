@@ -1,30 +1,21 @@
-/************************************************************************************************
-Copyright (C) 2023 Hesai Technology Co., Ltd.
-Copyright (C) 2023 Original Authors
-All rights reserved.
+/*
+ * Copyright (C) 2019 Hesai Tech<http://www.hesaitech.com>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ */
 
-All code in this repository is released under the terms of the following Modified BSD License. 
-Redistribution and use in source and binary forms, with or without modification, are permitted 
-provided that the following conditions are met:
-
-* Redistributions of source code must retain the above copyright notice, this list of conditions and 
-  the following disclaimer.
-
-* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and 
-  the following disclaimer in the documentation and/or other materials provided with the distribution.
-
-* Neither the name of the copyright holder nor the names of its contributors may be used to endorse or 
-  promote products derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED 
-WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A 
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR 
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT 
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS 
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR 
-TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF 
-ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-************************************************************************************************/
 /*
  * File:   ptc_client.h
  * Author: Felix Zou<zouke@hesaitech.com>
@@ -39,9 +30,6 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "tcp_client.h"
 #include "driver_param.h"
 #include "ptc_parser.h"
-#ifdef WITH_PTCS_USE
-#include "tcp_ssl_client.h"
-#endif
 
 namespace hesai
 {
@@ -62,7 +50,6 @@ const uint8_t  kPTCSetSyncAngle = 0x18;
 const uint8_t  kPTCSetStandbyMode = 0x1C;
 const uint8_t  kPTCSetSpinSpeed = 0x17;
 const uint32_t kPTCSetTemFpgaRegister = 0x00010031;
-const uint8_t  kPTCGetFpgaRegister = 0x0C;
 const uint8_t  kPTCSetFpgaRegister = 0x0D;
 const uint8_t  kPTCUpgradeLidar = 0x83;
 const uint8_t  kPTCRebootLidar = 0x10;
@@ -84,11 +71,7 @@ class PtcClient {
   PtcClient(std::string IP = kLidarIPAddr
             , uint16_t u16TcpPort = kTcpPort
             , bool bAutoReceive = false
-            , PtcMode client_mode = PtcMode::tcp
             , uint8_t ptc_version = 1
-            , std::string cert = ""
-            , std::string private_key = ""
-            , std::string ca = ""
             , uint32_t u32RecvTimeoutMs = 500
             , uint32_t u32SendTimeoutMs = 500
             , float ptc_connect_timeout = -1);
@@ -188,15 +171,6 @@ class PtcClient {
   bool SetTmbFPGARegister(uint32_t address, uint32_t data);
 
    /**
-   * @brief Get the FPGARegister, it is worth noting that this setting is volatile
-   * 
-   * @param address                    Address of register
-   * @param data                       The data you want to wirte
-   * @return true                      Get successful
-   * @return false                     Get faild
-   */
-  bool GetFPGARegister(uint32_t address, uint32_t &data);
-   /**
    * @brief Set the FPGARegister, it is worth noting that this setting is volatile
    * 
    * @param address                    Address of register
@@ -239,7 +213,6 @@ class PtcClient {
   static const std::string kLidarIPAddr;
   static const uint16_t kTcpPort = 9347;
   uint16_t m_u16PtcPort;
-  PtcMode client_mode_;
   uint8_t ptc_version_;
   std::shared_ptr<ClientBase> client_;
   std::shared_ptr<PtcParser> ptc_parser_;

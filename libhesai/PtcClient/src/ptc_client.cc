@@ -66,23 +66,15 @@ PtcClient::~PtcClient() {
 PtcClient::PtcClient(std::string ip
                     , uint16_t u16TcpPort
                     , bool bAutoReceive
-                    , PtcMode client_mode
                     , uint8_t ptc_version
-                    , std::string cert
-                    , std::string private_key
-                    , std::string ca
                     , uint32_t u32RecvTimeoutMs
                     , uint32_t u32SendTimeoutMs
                     , float ptc_connect_timeout)
-  : client_mode_(client_mode)
-  , ptc_version_(ptc_version) {
+  : ptc_version_(ptc_version) {
   InitOpen = true;
   lidar_ip_ = ip;
   tcp_port_ =  u16TcpPort;
   auto_receive_ = bAutoReceive;
-  cert_  = cert;
-  private_key_ = private_key;
-  ca_ = ca;
   recv_timeout_ms_ = u32RecvTimeoutMs;
   send_timeout_ms_ = u32SendTimeoutMs;
   ptc_connect_timeout_ = ptc_connect_timeout;
@@ -114,30 +106,16 @@ void PtcClient::TryOpen() {
     }
   }
   LogInfo("PtcClient::PtcClient() %s %u", lidar_ip_.c_str(), tcp_port_);
-  if(client_mode_ == PtcMode::tcp) {
-    client_ = std::make_shared<TcpClient>();
-    while (InitOpen && !client_->TryOpen(lidar_ip_, tcp_port_, auto_receive_)) {
-      auto end_time = std::chrono::high_resolution_clock::now();
-      std::chrono::duration<double> elapsed_seconds = end_time - start_time;
-      if (ptc_connect_timeout_ >= 0 && 
-           elapsed_seconds.count() > ptc_connect_timeout_) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-  } else if(client_mode_ == PtcMode::tcp_ssl) {
-#ifdef WITH_PTCS_USE
-    client_ = std::make_shared<TcpSslClient>();
-    while(InitOpen && !client_->TryOpen(lidar_ip_, tcp_port_, auto_receive_, cert_.c_str(), private_key_.c_str(), ca_.c_str())) {
-      auto end_time = std::chrono::high_resolution_clock::now();
-      std::chrono::duration<double> elapsed_seconds = end_time - start_time;
-      if (ptc_connect_timeout_ >= 0 && 
-           elapsed_seconds.count() > ptc_connect_timeout_) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-#else
-    LogFatal("The current compilation does not support ssl mode!!!");
-#endif
+  client_ = std::make_shared<TcpClient>();
+  while (InitOpen && !client_->TryOpen(lidar_ip_, tcp_port_, auto_receive_)) {
+    auto end_time = std::chrono::high_resolution_clock::now();
+    std::chrono::duration<double> elapsed_seconds = end_time - start_time;
+    if (ptc_connect_timeout_ >= 0 && 
+          elapsed_seconds.count() > ptc_connect_timeout_) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
-  if (!InitOpen || client_ == nullptr || !client_->IsOpened()) {
+  
+  if (!InitOpen || !client_->IsOpened()) {
     LogWarning("ptc connect exit 2");
     return;
   }
@@ -181,7 +159,6 @@ bool PtcClient::IsValidRsp(u8Array_t &byteStreamIn) {
 
 //接收数据  非阻塞模式
 void PtcClient::TcpFlushIn() {
-  if (client_ == nullptr) return;
   u8Array_t u8Buf(1500, 0);
   int len = 0;
   do {
@@ -255,7 +232,7 @@ int PtcClient::QueryCommand(u8Array_t &byteStreamIn,
       if(ptc_version_ == 1) {
         PTCHeader_1_0 *pPTCHeader = reinterpret_cast<PTCHeader_1_0 *>(u8HeaderBuf.data());
         if (!pPTCHeader->IsValidReturnCode() || pPTCHeader->cmd_ != u8Cmd) {
-          LogWarning("PtcClient::QueryCommand, RspCode invalid:%u, return_cmd:%u, cmd:%u", pPTCHeader->return_code_, pPTCHeader->cmd_, u8Cmd);
+          LogWarning("PtcClient::QueryCommand, RspCode invalid:%u", pPTCHeader->return_code_);
           ret_code_ = pPTCHeader->GetReturnCode();
           ret = -1;
         } else {
@@ -264,7 +241,7 @@ int PtcClient::QueryCommand(u8Array_t &byteStreamIn,
       } else {
         PTCHeader_2_0 *pPTCHeader = reinterpret_cast<PTCHeader_2_0 *>(u8HeaderBuf.data());
         if (!pPTCHeader->IsValidReturnCode() || pPTCHeader->cmd_ != u8Cmd) {
-          LogWarning("PtcClient::QueryCommand,RspCode invalid:%u, return_cmd:%u, cmd:%u", pPTCHeader->return_code_, pPTCHeader->cmd_, u8Cmd);
+          LogWarning("PtcClient::QueryCommand,RspCode invalid:%u", pPTCHeader->return_code_);
           ret_code_ = pPTCHeader->GetReturnCode();
           ret = -1;
         } else {
@@ -469,7 +446,6 @@ int PtcClient::GetChannelConfigInfo(u8Array_t &dataOut) {
 
 int PtcClient::SetSocketTimeout(uint32_t u32RecMillisecond,
                                            uint32_t u32SendMillisecond) {
-  if (client_ == nullptr) return -1;
   return client_->SetTimeout(u32RecMillisecond, u32SendMillisecond);
 }
 
@@ -551,19 +527,6 @@ bool PtcClient::SetTmbFPGARegister(uint32_t address, uint32_t data)
   input.push_back(static_cast<uint8_t>(data >> 0));
   if (this->QueryCommand(input, output, 0xff) != 0)
     return false;
-  return true;
-}
-
-bool PtcClient::GetFPGARegister(uint32_t address, uint32_t &data)
-{
-  u8Array_t input, output;
-  input.push_back(static_cast<uint8_t>(address >> 24));
-  input.push_back(static_cast<uint8_t>(address >> 16));
-  input.push_back(static_cast<uint8_t>(address >> 8));
-  input.push_back(static_cast<uint8_t>(address >> 0));
-  if (this->QueryCommand(input, output, kPTCGetFpgaRegister) != 0)
-    return false;
-  data = static_cast<uint32_t>(output[0] << 24 | output[1] << 16 | output[2] << 8 | output[3]);
   return true;
 }
 
@@ -671,7 +634,6 @@ int PtcClient::UpgradeLidar(u8Array_t &dataIn, std::string cmd_id, int &upgrade_
 }
 
 std::vector<uint8_t> readFileContent(const std::string& filePath) {
-  try {
     std::ifstream file(filePath, std::ios::binary);
     if (!file) {
         throw std::runtime_error("Could not open file: " + filePath);
@@ -679,10 +641,6 @@ std::vector<uint8_t> readFileContent(const std::string& filePath) {
 
     std::vector<uint8_t> content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     return content;
-  } catch (const std::exception& e) {
-    LogFatal("error reading file: %s", e.what());
-    return std::vector<uint8_t>();
-  }
 }
 
 

@@ -27,49 +27,16 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ************************************************************************************************/
 #ifndef Udp_PARSER_GPU_KERNEL_H_
 #define Udp_PARSER_GPU_KERNEL_H_
-#include "general_struct_gpu.h"
-#include "general_parser_gpu.h"
-#include "udp_protocol_v1_4.h"
-#include "udp_protocol_v3_2.h"
-#include "udp_protocol_v4_3.h"
-#include "udp_protocol_v4_7.h"
+#include "udp1_4_parser_gpu.h"
 
 namespace hesai
 {
 namespace lidar
 {
 
-int compute_p40_cuda(LidarPointXYZDAE* points, const float* correction_azi, const float* correction_ele, const float* firetimes, 
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_1_4_cuda(LidarPointXYZDAE* points, const float* correction_azi, const float* correction_ele, const pandarN::FiretimesPandarN* firetimes, 
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_1_8_cuda(LidarPointXYZDAE* points, const float* correction_azi, const float* correction_ele,
-    const PointDecodeData* point_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_3_2_cuda(LidarPointXYZDAE* points, const float* correction_azi, const float* correction_ele, const QT128::FiretimesQt128* firetimes,
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_4_3_cuda(LidarPointXYZDAE* points, const AT::ATCorrectionFloat* correction,
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_4_7_cuda(LidarPointXYZDAE* points, const ATX::ATXCorrectionFloat* correction, const ATX::ATXFiretimesFloat* firetimes,
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_6_1_cuda(LidarPointXYZDAE* points, const float* correction_azi, const float* correction_ele, const float* firetimes, 
-    const PointDecodeData* point_data, const PacketDecodeData* packet_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
-int compute_7_2_cuda(LidarPointXYZDAE* points, const PointDecodeData* point_data, const uint32_t* valid_points, const double raw_distance_unit, 
-    const FrameDecodeParam fParam, const uint32_t packet_num, const uint32_t per_points_num);
-
+int compute_1_4_cuda(LidarPointXYZAIW* points, const double* correction_azi, const double* correction_ele,
+    const JT128buffer* point_data, const LidarOpticalCenter optical_center, const FrameDecodeParam fParam, 
+    const uint32_t packet_num, const uint32_t per_points_num, bool get_firetime_file, float* firetime_correction);
 }
 }
 #endif  // Udp_PARSER_GPU_KERNEL_H_

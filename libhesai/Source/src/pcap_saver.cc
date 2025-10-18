@@ -33,7 +33,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iostream>
 using namespace hesai::lidar;
 static constexpr uint32_t pcap_magic_number = 0xa1b2c3d4;
-static constexpr size_t BUFFER_SIZE = 1024 * 1024;  // 1MB buffer
+
 
 PcapSaver::PcapSaver()
     : tcp_dumped_(false)
@@ -42,30 +42,11 @@ PcapSaver::PcapSaver()
     , packets_cache_(new Container)
     , dumping_(false)
     , dumping_blocked_(false)
-    , buffer_pos_(0)
-{
-  write_buffer_ = new uint8_t[BUFFER_SIZE];
-}
+{}
 
 PcapSaver::~PcapSaver()
 {
     PcapSaver::close();
-    delete[] write_buffer_;
-}
-
-void PcapSaver::flush_buffer() {
-    if (buffer_pos_ > 0) {
-        ofs_.write((char*)write_buffer_, buffer_pos_);
-        buffer_pos_ = 0;
-    }
-}
-
-void PcapSaver::write_to_buffer(const void* data, size_t size) {
-    if (buffer_pos_ + size > BUFFER_SIZE) {
-        flush_buffer();
-    }
-    std::memcpy(write_buffer_ + buffer_pos_, data, size);
-    buffer_pos_ += size;
 }
 
 std::string PcapSaver::pcap_path() const {
@@ -79,6 +60,7 @@ void PcapSaver::SetPcapPath(std::string pcap_path) {
 int PcapSaver::Save() {
     try
     {
+    
     PcapSaver::close();
     ofs_.open(pcap_path_, std::ios::binary);
     if(!ofs_.good()) {
@@ -93,7 +75,8 @@ int PcapSaver::Save() {
         0xffff,
         1,
     };
-    write_to_buffer(&pcap_header, sizeof(pcap_header));
+    ofs_.write((char*)&pcap_header, sizeof(pcap_header));
+    // pcap_path_ = pcap_path;
     {
         dumping_ = true;
         dumping_thread_ = std::thread([this]() {
@@ -102,7 +85,7 @@ int PcapSaver::Save() {
                 while (!dumping_blocked_ && packets_cache_->not_empty()) {
                     auto pkt = packets_cache_->pop_front();
                     auto& len = pkt.size;
-                    std::array<uint8_t, kBufSize> data_with_fake_header;
+                    std::array<uint8_t, 1500> data_with_fake_header;
                     *(PcapUDPHeader*)data_with_fake_header.data() = PcapUDPHeader(len & 0xFFFF, pkt.port);
                     std::memcpy(data_with_fake_header.data() + sizeof(PcapUDPHeader), pkt.buffer, len);
                     PcapRecord pcap_record;
@@ -112,17 +95,11 @@ int PcapSaver::Save() {
                     pcap_record.ts_usec = static_cast<uint32_t>((time_of_day - pcap_record.ts_sec * 1s) / 1us);
                     pcap_record.orig_len = len + sizeof(PcapUDPHeader);
                     pcap_record.incl_len = len + sizeof(PcapUDPHeader);
-                    // 写入记录头和数据
-                    write_to_buffer(&pcap_record, sizeof(pcap_record));
-                    write_to_buffer(data_with_fake_header.data(), pcap_record.incl_len);
-                }
-                // 如果缓冲区接近满，或者没有更多数据，就刷新缓冲区
-                if (buffer_pos_ > BUFFER_SIZE * 0.9 || packets_cache_->empty()) {
-                    flush_buffer();
+                    ofs_.write((char*)&pcap_record, sizeof(pcap_record));
+                    ofs_.write((char*)&data_with_fake_header, pcap_record.incl_len);
                 }
                 std::this_thread::sleep_for(1ms);
             }
-            flush_buffer();
         });
     }
     return 0;
@@ -132,6 +109,7 @@ int PcapSaver::Save() {
         std::cerr << e.what() << std::endl;
         return -1;
     }
+    
 }
 
 void PcapSaver::Dump(const uint8_t* data, uint32_t len, uint16_t port) {
@@ -148,7 +126,7 @@ void PcapSaver::TcpDump(const uint8_t* data, uint32_t data_len, uint32_t max_pkt
     while ( remain_len > 0 ) {
         uint32_t pkt_len = (remain_len > max_pkt_len) ? max_pkt_len : remain_len;
             
-        std::array<uint8_t, kBufSize> data_with_fake_header;
+        std::array<uint8_t, 1500> data_with_fake_header;
         *(PcapTCPHeader*)data_with_fake_header.data() = PcapTCPHeader(pkt_len & 0xFFFF, port);
         std::memcpy(data_with_fake_header.data() + sizeof(PcapTCPHeader), data + i * max_pkt_len, pkt_len);
         PcapRecord pcap_record;
@@ -158,8 +136,8 @@ void PcapSaver::TcpDump(const uint8_t* data, uint32_t data_len, uint32_t max_pkt
         pcap_record.ts_usec = static_cast<uint32_t>((time_of_day - pcap_record.ts_sec * 1s) / 1us);
         pcap_record.orig_len = pkt_len + sizeof(PcapTCPHeader);
         pcap_record.incl_len = pkt_len + sizeof(PcapTCPHeader);
-        write_to_buffer(&pcap_record, sizeof(pcap_record));
-        write_to_buffer(data_with_fake_header.data(), pcap_record.incl_len);
+        ofs_.write((char*)&pcap_record, sizeof(pcap_record));
+        ofs_.write((char*)&data_with_fake_header, pcap_record.incl_len);
 
         remain_len -= pkt_len;
         i++;
@@ -173,10 +151,10 @@ void PcapSaver::close() {
     if (dumping_thread_.joinable()) {
         dumping_thread_.join();
     }
-    flush_buffer();  // 确保所有数据都被写入
     if (ofs_.is_open()) {
         ofs_.close();
     }
+    // pcap_path_ = "";
     tcp_dumped_ = false;
 }
 
@@ -206,7 +184,7 @@ int PcapSaver::Save(const std::string& recordPath, const UdpFrame_t& packets,
     for (size_t i = 0; i < packets.size(); i++) {
       auto pkt = PandarPacket(packets[i].buffer, packets[i].packet_len, static_cast<uint16_t>(port));
       auto& len = packets[i].packet_len;
-      std::array<uint8_t, kBufSize> data_with_fake_header;
+      std::array<uint8_t, 1500> data_with_fake_header;
       *(PcapUDPHeader*)data_with_fake_header.data() =
           PcapUDPHeader(len, pkt.port);
       std::memcpy(data_with_fake_header.data() + sizeof(PcapUDPHeader),

@@ -32,84 +32,79 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using namespace hesai::lidar;
 template <typename T_Point>
-Udp1_4ParserGpu<T_Point>::Udp1_4ParserGpu(std::string lidar_type, uint16_t maxPacket, uint16_t maxPoint) : GeneralParserGpu<T_Point>(maxPacket, maxPoint) {
-  lidar_type_ = lidar_type;
-  if (lidar_type == STR_PANDARN) {
-    this->optical_center.setNoFlag(LidarOpticalCenter{-0.012, 0.04356, 0});
-  } 
-  else if (lidar_type == STR_OT128) {
-    this->optical_center.setNoFlag(LidarOpticalCenter{-0.01, 0.045, 0});
-  } 
-  cudaSafeMalloc(firetimes_cu_, sizeof(pandarN::FiretimesPandarN));
+Udp1_4ParserGpu<T_Point>::Udp1_4ParserGpu(uint16_t maxPacket, uint16_t maxPoint) {
+  this->optical_center.setNoFlag(LidarOpticalCenter{-0.0076, 0.01363, 0.01271});
+  cudaSafeMalloc(correction_azi_cu_, sizeof(double) * DEFAULT_MAX_LASER_NUM);
+  cudaSafeMalloc(correction_ele_cu_, sizeof(double) * DEFAULT_MAX_LASER_NUM);
+  cudaSafeMalloc(firetime_correction_cu_, sizeof(float) * DEFAULT_MAX_LASER_NUM);
+  if (maxPacket > 0 && maxPoint > 0) {
+    cudaSafeMalloc(point_could_cu_, sizeof(JT128buffer) * maxPacket);
+    cudaSafeMalloc(points_cu_, sizeof(LidarPointXYZAIW) * maxPacket * maxPoint);
+    points_ = new LidarPointXYZAIW[maxPacket * maxPoint];
+  } else {
+    point_could_cu_ = nullptr;
+    points_cu_ = nullptr;
+    points_ = nullptr;
+  }
 }
 template <typename T_Point>
 Udp1_4ParserGpu<T_Point>::~Udp1_4ParserGpu() {
-  cudaSafeFree(firetimes_cu_);
+  if (point_could_cu_ != nullptr) cudaSafeFree(point_could_cu_);
+  if (points_cu_ != nullptr) cudaSafeFree(points_cu_);
+  if (points_ != nullptr) delete[] points_;
 }
 
 template <typename T_Point>
 int Udp1_4ParserGpu<T_Point>::ComputeXYZI(LidarDecodedFrame<T_Point> &frame) {
-  if (!*this->get_correction_file_) return int(ReturnCode::CorrectionsUnloaded);       
-  cudaSafeCall(cudaMemcpy(this->point_data_cu_, frame.pointData,
-                          frame.per_points_num * frame.packet_num * sizeof(PointDecodeData), 
+  if (!this->get_correction_file_) return int(ReturnCode::CorrectionsUnloaded);       
+  cudaSafeCall(cudaMemcpy(this->point_could_cu_, frame.jt128_buffer,
+                          frame.packet_num * sizeof(JT128buffer), 
                           cudaMemcpyHostToDevice), ReturnCode::CudaMemcpyHostToDeviceError);
-  cudaSafeCall(cudaMemcpy(this->packet_data_cu_, frame.packetData,
-                          frame.packet_num * sizeof(PacketDecodeData), 
-                          cudaMemcpyHostToDevice), ReturnCode::CudaMemcpyHostToDeviceError); 
-  cudaSafeCall(cudaMemcpy(this->valid_points_cu_, frame.valid_points,
-                          frame.packet_num * sizeof(uint32_t), 
-                          cudaMemcpyHostToDevice), ReturnCode::CudaMemcpyHostToDeviceError); 
-  this->updateCorrectionFile();
-  updateFiretimeFile();
   FrameDecodeParam cuda_Param = frame.fParam;
-  cuda_Param.firetimes_flag = *this->get_firetime_file_ ? cuda_Param.firetimes_flag : false;
-  int ret = compute_1_4_cuda(this->points_cu_, this->correction_azi_cu_, this->correction_ele_cu_, firetimes_cu_, 
-    this->point_data_cu_, this->packet_data_cu_, this->valid_points_cu_, frame.distance_unit, this->optical_center, cuda_Param,
-    frame.packet_num, frame.per_points_num);
+  int ret = compute_1_4_cuda(this->points_cu_, this->correction_azi_cu_, this->correction_ele_cu_, 
+    this->point_could_cu_, this->optical_center, cuda_Param, frame.packet_num, frame.per_points_num, 
+    get_firetime_file_, firetime_correction_cu_);
   if (ret != 0) return ret;
-
   cudaSafeCall(cudaMemcpy(this->points_, this->points_cu_,
-                          frame.per_points_num * frame.packet_num * sizeof(LidarPointXYZDAE), 
+                          frame.per_points_num * frame.packet_num * sizeof(LidarPointXYZAIW), 
                           cudaMemcpyDeviceToHost), ReturnCode::CudaMemcpyDeviceToHostError);
   for (uint32_t i = 0; i < frame.packet_num; i++) {
-    uint32_t point_index = i * frame.per_points_num;
-    int point_num = 0;
-    for (uint32_t j = point_index; j < point_index + frame.valid_points[i]; j++) {
+    for (uint32_t j = 0; j < frame.per_points_num; j++) {
+      if (correction_ptr->display[j] == false) continue;
       if (frame.fParam.config.fov_start != -1 && frame.fParam.config.fov_end != -1) {
-        int fov_transfer = this->points_[j].azimuthCalib / M_PI * HALF_CIRCLE;
+        int fov_transfer = this->points_[j].azimuthCalib;
         if (fov_transfer < frame.fParam.config.fov_start || fov_transfer > frame.fParam.config.fov_end) { //不在fov范围continue
           continue;
         }
       }
-      PUT_POINT_IN_POINT_INFO
-        uint64_t timestamp = packetData.t.sensor_timestamp * kMicrosecondToNanosecondInt + pointData.data.d1_4.ns_offset;
-        set_timestamp(ptinfo, double(packetData.t.sensor_timestamp) / kMicrosecondToSecond);
-        set_timeSecond(ptinfo, timestamp / kNanosecondToSecondInt);
-        set_timeNanosecond(ptinfo, timestamp % kNanosecondToSecondInt);
-        set_confidence(ptinfo, pointData.data.d1_4.confidence);
-        set_weightFactor(ptinfo, pointData.data.d1_4.weightFactor);
-        set_envLight(ptinfo, pointData.data.d1_4.envLight);
-
-        point_num++;
-      }
+      int offset = i * frame.per_points_num + j;
+      auto& ptinfo = frame.points[frame.points_num];
+      set_x(ptinfo, points_[offset].x);
+      set_y(ptinfo, points_[offset].y);
+      set_z(ptinfo, points_[offset].z);
+      set_intensity(ptinfo, points_[offset].intensity);
+      set_timestamp(ptinfo, double(frame.sensor_timestamp[i]) / kMicrosecondToSecond);
+      set_ring(ptinfo, j);
+      set_weightFactor(ptinfo, points_[offset].weightFactor);
+      frame.points_num++;
     }
-    frame.valid_points[i] = point_num;
   }
   return 0;
 }
 
 template <typename T_Point>
-void Udp1_4ParserGpu<T_Point>::LoadFiretimesStruct(void* _firetimes) {
-  pandar_firetimes_ptr_ = (pandarN::FiretimesPandarN*)_firetimes;
-  CUDACheck(cudaMemcpy(firetimes_cu_, pandar_firetimes_ptr_, sizeof(pandarN::FiretimesPandarN), cudaMemcpyHostToDevice));
+void Udp1_4ParserGpu<T_Point>::LoadFiretimesStruct(void * _firetime) {
+  firetime_ptr = (float*)_firetime;
+  CUDACheck(cudaMemcpy(firetime_correction_cu_, firetime_ptr, sizeof(float) * DEFAULT_MAX_LASER_NUM, cudaMemcpyHostToDevice));
+  get_firetime_file_ = true;
 }
-
 template <typename T_Point>
-void Udp1_4ParserGpu<T_Point>::updateFiretimeFile() {
-  if (*this->get_firetime_file_ && this->firetime_load_sequence_num_cuda_use_ != *this->firetime_load_sequence_num_) {
-    this->firetime_load_sequence_num_cuda_use_ = *this->firetime_load_sequence_num_;
-    CUDACheck(cudaMemcpy(firetimes_cu_, pandar_firetimes_ptr_, sizeof(pandarN::FiretimesPandarN), cudaMemcpyHostToDevice));
-  }
+void Udp1_4ParserGpu<T_Point>::LoadCorrectionStruct(void* _correction) {
+  correction_ptr = (CorrectionData*)_correction;
+  CUDACheck(cudaMemcpy(correction_azi_cu_, correction_ptr->azimuth, sizeof(double) * DEFAULT_MAX_LASER_NUM, cudaMemcpyHostToDevice));
+  CUDACheck(cudaMemcpy(correction_ele_cu_, correction_ptr->elevation, sizeof(double) * DEFAULT_MAX_LASER_NUM, cudaMemcpyHostToDevice));
+  get_correction_file_ = true;
 }
 
-#endif //Udp1_4_PARSER_GPU_CU_
+
+#endif // Udp1_4_PARSER_GPU_CU_
