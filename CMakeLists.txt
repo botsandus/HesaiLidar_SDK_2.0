@@ -54,3 +54,8 @@ else()
 	hesai_sdk_lib
 	)
 endif()
+
+install(TARGETS
+  hesai_sdk_lib
+  DESTINATION lib
+)

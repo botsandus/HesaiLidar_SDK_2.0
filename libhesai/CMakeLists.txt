@@ -155,3 +155,19 @@ if (WITH_LIDARLIB)
     )
 endif(WITH_LIDARLIB)
 
+install(TARGETS
+  log_lib
+  platutils_lib
+  ptcClient_lib
+  source_lib
+  udpParser_lib
+  lidar_lib
+  DESTINATION lib
+)
+
+if(WITH_UDPPARSERGPU)
+  install(TARGETS
+    udpParserGpu_lib
+    DESTINATION lib
+  )
+endif()
