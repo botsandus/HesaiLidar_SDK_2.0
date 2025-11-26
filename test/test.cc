@@ -43,6 +43,8 @@ int main(int argc, char *argv[])
 
   param.decoder_param.distance_correction_flag = false;
   param.decoder_param.socket_buffer_size = 262144000;
+  param.decoder_param.channel_fov_filter_path = "Your channel_fov_filter_path";
+  param.decoder_param.multi_fov_filter_ranges = ""; //example "[40, 80];[90,300]"
 
   //init lidar with param
   sample.Init(param);

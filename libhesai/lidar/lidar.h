@@ -85,22 +85,6 @@ public:
   // get one packet from origin_packets_buffer_, 
   int GetOnePacket(UdpPacket **packet);
   void PopOnePacket();
-  // start to record pcap file with name record_path,the record source is udp data recieve from source
-  int StartRecordPcap(std::string record_path);
-  // stop record pcap
-  int StopRecordPcap();
-  // control record pcap
-  void EnableRecordPcap(bool bRecord);
-  // start to record pcap file with name record_path,the record source is the parameter UdpFrame_t
-  // port is the udp port recorded in pcap
-  int SaveUdpPacket(const std::string &record_path, const UdpFrame_t &packets,
-                    int port = 2368);
-  // start to record pcap file with name record_path,the record source is the parameter UdpFrameArray_t
-  // port is the udp port recorded in pcap                   
-  int SaveUdpPacket(const std::string &record_path,
-                    const UdpFrameArray_t &packets, int port = 2368);
-  // covert a origin udp packet to decoded packet, the decode function is in UdpParser module
-  // covert a origin udp packet to decoded data, and pass the decoded data to a frame struct to reduce memory copy
   int DecodePacket(LidarDecodedFrame<T_Point> &frame, const UdpPacket& udp_packet);
   // get lidar correction file from ptc,and pass to udp parser
   int LoadCorrectionForUdpParser();
@@ -109,6 +93,7 @@ public:
   // get lidar correction file from local file,and pass to udp parser 
   void LoadCorrectionFile(const std::string correction_path); 
   int LoadCorrectionString(const char *correction_string, const int len);
+  void LoadFiretimesFile(const std::string path); 
   // set the parser thread number
   void SetThreadNum(int thread_num);
   // get pcap status
@@ -125,21 +110,15 @@ public:
   std::shared_ptr<Source> source_;
 private:
   std::shared_ptr<Udp1_4Parser<T_Point>> udp1_4parser_;
-  std::shared_ptr<PcapSaver> pcap_saver_;
-  std::shared_ptr<Source> source_rs232_;
   uint16_t udp_port_;
   // recieve udp data thread, this function will recieve udp data in while(),exit when variable running_ is false
   void RecieveUdpThread();
   // this variable is the exit condition of udp/parser thread
   bool running_;
-  // this variable decide whether recieve_packet_thread will run
-  bool udp_thread_running_;
-  // this variable decide whether parser_thread will run
-  bool parser_thread_running_;
   bool init_running;
   std::shared_ptr<std::thread> recieve_packet_thread_ptr_;
   uint32_t handle_buffer_size_;
-  bool is_record_pcap_;
+  // bool is_record_pcap_;
   bool is_timeout_ = false;
 
 };

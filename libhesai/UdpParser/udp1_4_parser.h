@@ -87,6 +87,8 @@ DEFINE_MEMBER_CHECKER(intensity)
 DEFINE_MEMBER_CHECKER(ring)
 DEFINE_MEMBER_CHECKER(timestamp)
 DEFINE_MEMBER_CHECKER(weightFactor)
+DEFINE_MEMBER_CHECKER(timeSecond)
+DEFINE_MEMBER_CHECKER(timeNanosecond)
 
 DEFINE_SET_GET(x, float)  
 DEFINE_SET_GET(y, float)  
@@ -95,6 +97,8 @@ DEFINE_SET_GET(intensity, uint8_t)
 DEFINE_SET_GET(ring, uint16_t)  
 DEFINE_SET_GET(timestamp, double)  
 DEFINE_SET_GET(weightFactor, uint8_t)
+DEFINE_SET_GET(timeSecond, uint32_t)
+DEFINE_SET_GET(timeNanosecond, uint32_t)
 
 
 enum StructType {
@@ -123,8 +127,10 @@ struct CorrectionData {
     hash = "";
   }
 };
+
+#define RETURN_MODE_MULTI (0x39)
 // class Udp1_4Parser
-// parsers packets and computes points for JT16
+// parsers packets and computes points for JT128
 template<typename T_Point>
 class Udp1_4Parser {
  public:
@@ -156,6 +162,8 @@ class Udp1_4Parser {
   bool IsNeedFrameSplit(uint16_t azimuth, FrameDecodeParam &param);
   bool isSetCorrectionSucc() { return get_correction_file_; }
   bool isSetFiretimesSucc() { return get_firetime_file_; }
+  int IsChannelFovFilter(int fov, int channel_index, FrameDecodeParam &param);
+
   
  private:
   int source_type_;

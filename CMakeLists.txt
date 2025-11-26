@@ -26,7 +26,9 @@ cmake_policy(SET CMP0053 NEW)
 set(CMAKE_BUILD_TYPE ON)
 set(CMAKE_BUILD_TYPE Release)
 add_definitions(-O3)
-add_compile_options(-Wall)
+if(NOT FIND_CUDA)
+	add_compile_options(-Wall)
+endif()
 
 add_definitions(-DQT_MESSAGELOGCONTEXT)
 add_subdirectory(libhesai)
@@ -54,8 +56,3 @@ else()
 	hesai_sdk_lib
 	)
 endif()
-
-install(TARGETS
-  hesai_sdk_lib
-  DESTINATION lib
-)

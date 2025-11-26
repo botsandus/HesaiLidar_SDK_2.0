@@ -108,6 +108,9 @@ DecoderParam :
 	4. fov_start and fov_end: Allowable light emission angle, outside the angle is set to 0.
 	5. distance_correction_lidar_flag: Control of optical center corrections for mechanical lidar.
 	6. Setting the buffer size of the system udpsocket.
+	7. channel_fov_filter_path: Configuration file path (function: filter horizontal angles for multiple ranges under multiple channels), format reference: correction/config/channel_fov_filter.txt
+	8. multi_fov_filter_ranges: compare to channel_fov_filter, multi_fov_filter_ranges for all channels
+      
 InputParam:
 	1. source_type: udp data sources.
 	2. device_ip_address: lidar ip

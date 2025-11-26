@@ -34,6 +34,9 @@ namespace hesai
 {
 namespace lidar
 {
+static constexpr int32_t OTHER_BLOCK_NS_OFFSET2 = -111000;
+static constexpr int kNanosecondToSecondInt = 1000000000;
+
 #pragma pack(push, 1)
 struct HS_LIDAR_BODY_AZIMUTH_ME_V4 {
   uint16_t m_u16Azimuth;
@@ -306,6 +309,11 @@ struct HS_LIDAR_HEADER_ME_V4 {
             sizeof(HS_LIDAR_TAIL_CRC_ME_V4) + 
             (hasSignature(m_u8Status) ? sizeof(HS_LIDAR_CYBER_SECURITY_ME_V4) : 0));
   }
+};
+
+struct JT128_UDP_PACKET { 
+  HS_LIDAR_HEADER_ME_V4 header;
+  
 };
 #pragma pack(pop)
 

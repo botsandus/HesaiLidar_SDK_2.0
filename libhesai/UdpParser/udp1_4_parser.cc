@@ -38,7 +38,7 @@ using namespace hesai::lidar;
 
 template<typename T_Point>
 Udp1_4Parser<T_Point>::Udp1_4Parser() {
-  optical_center.setNoFlag(LidarOpticalCenter{-0.0076, 0.01363, 0.01271});
+  optical_center.setNoFlag(LidarOpticalCenter{-0.0076, 0.01367, 0.01274});
   LogInfo("init JT128 parser");
   last_host_timestamp_ = 0;
   last_sensor_timestamp_ = 0;
@@ -182,9 +182,6 @@ void Udp1_4Parser<T_Point>::LoadFiretimesFile(const std::string firetimes_path) 
   try {
     std::ifstream inFile(firetimes_path, std::ios::in);
     if (inFile.is_open()) {
-      int uselessLine = 0;
-      int count = 0;
-      bool is_OT = false;
       std::string lineStr;
 
       //skip first line
@@ -207,7 +204,7 @@ void Udp1_4Parser<T_Point>::LoadFiretimesFile(const std::string firetimes_path) 
           throw std::invalid_argument("laser id is wrong in firetimes file. laser Id: "   
                                       + std::to_string(laserId) + ", line: " + std::to_string(lineCount));
         }
-        firetime_correction_[laserId - 1] = deltTime;
+        firetime_correction_[laserId - 1] = deltTime * 6E-6 * kAllFineResolutionInt;
       }
     } else {
       throw std::invalid_argument("Open firetime file failed");
@@ -308,6 +305,7 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   float dist_unit = pHeader->GetDistUnit();
   float speed = pTail->GetMotorSpeed() * 0.1;
   for (int i = 0; i < frame.block_num; i++) {
+    // int32_t block_ns_offset = OTHER_BLOCK_NS_OFFSET2 * int((pHeader->GetBlockNum() - i - 1) / (pTail->GetReturnMode() < RETURN_MODE_MULTI ? 1 : 2));
     pAzimuth =
         reinterpret_cast<const HS_LIDAR_BODY_AZIMUTH_ME_V4 *>(
             (const unsigned char *)pHeader + sizeof(HS_LIDAR_HEADER_ME_V4) + 
@@ -322,7 +320,7 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
       int azimuth = u16Azimuth * kFineResolutionInt;
       float distance = static_cast<float>(pChnUnit->GetDistance() * dist_unit);
       if (get_firetime_file_) {
-        azimuth += (frame.fParam.rotation_flag > 0 ? 1 : -1) * firetime_correction_[j] * speed * 6E-6 * kAllFineResolutionInt;
+        azimuth += (frame.fParam.rotation_flag > 0 ? 1 : -1) * firetime_correction_[j] * speed;
       }
       if (get_correction_file_) {
         int azimuth_coll = correction.int_azimuth[j];
@@ -335,17 +333,17 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
       } 
       CircleRevise(azimuth);
       CircleRevise(elevation);
-      if (frame.fParam.config.fov_start != -1 && frame.fParam.config.fov_end != -1) {
-        int fov_transfer = azimuth / kAllFineResolutionInt;
-        if (fov_transfer < frame.fParam.config.fov_start || fov_transfer > frame.fParam.config.fov_end) { //不在fov范围continue
-          continue;
-        }
-      }
+      // if (this->IsChannelFovFilter(azimuth / kAllFineResolutionInt, j, frame.fParam) == 1) continue;
+      
+      
       float xyDistance = distance * cos_all_angle_[(elevation)];
       float y = xyDistance * cos_all_angle_[(azimuth)];
       float x = xyDistance * sin_all_angle_[(azimuth)];
       float z = distance * sin_all_angle_[(elevation)];
-      TransformPoint(x, y, z, frame.fParam.transform);
+      // TransformPoint(x, y, z, frame.fParam.transform);
+      // int32_t ns_offset = 0;
+      // if (get_firetime_file_) ns_offset = block_ns_offset + firetime_correction_[j] * 1000;
+      // uint64_t every_timestamp = frame.sensor_timestamp[frame.packet_num] * 1000 + ns_offset;
 
       auto& ptinfo = frame.points[frame.points_num];
       set_x(ptinfo, x);
@@ -355,6 +353,8 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
       set_timestamp(ptinfo, double(frame.sensor_timestamp[frame.packet_num]) / kMicrosecondToSecond);
       set_ring(ptinfo, j);
       if (hasWeightFactor(pHeader->m_u8Status)) set_weightFactor(ptinfo, pChnUnit->reserved[0]);
+      // set_timeSecond(ptinfo, every_timestamp / kNanosecondToSecondInt);
+      // set_timeNanosecond(ptinfo, every_timestamp % kNanosecondToSecondInt);
       frame.points_num++;
     }
   }
@@ -566,6 +566,37 @@ void Udp1_4Parser<T_Point>::GetDistanceCorrection(LidarOpticalCenter optical_cen
   }
   CircleRevise(azimuth);
   CircleRevise(elevation);
+}
+
+
+template <typename T_Point>
+int Udp1_4Parser<T_Point>::IsChannelFovFilter(int fov, int channel_index, FrameDecodeParam &param) {
+
+  // 都启用情况下，优先级最高
+  if (param.config.multi_fov_filter_ranges.size() > 0) {
+    for (const auto & pair : param.config.multi_fov_filter_ranges) {
+      if (fov >= pair.first && fov <= pair.second) {
+        return 1;
+      }
+    }
+  }
+  // 都启用情况下，优先级次之
+  if (param.config.channel_fov_filter.size() > 0 && param.config.channel_fov_filter.count(channel_index) > 0) {
+    for (const auto & pair : param.config.channel_fov_filter[channel_index]) {
+      if (fov >= pair.first && fov <= pair.second) {
+        // printf("channel %d, %d\n", channel_index, fov);
+        return 1;
+      }
+    }
+  }
+  // 都启用情况下，优先级最低
+  if (param.config.fov_start != -1 && param.config.fov_end != -1) {
+    if (fov < param.config.fov_start || fov > param.config.fov_end) { //不在fov范围continue
+      return 1;
+    }
+  }
+
+  return 0;
 }
 
 #endif

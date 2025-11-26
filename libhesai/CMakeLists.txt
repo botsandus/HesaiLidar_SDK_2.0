@@ -13,22 +13,6 @@ else()
 cmake_policy(SET CMP0065 NEW)
 endif()  
 
-if(FIND_CUDA)
-    find_package(CUDA )
-endif()
-if(${CUDA_FOUND})
-    project(CommonModules LANGUAGES CXX CUDA)
-	set(CUDA_SOURCE_PROPERTY_FORMAT OBJ)
-	set(CUDA_SEPARABLE_COMPILATION ON)
-	include_directories(${CUDA_INCLUDE_DIRS})
-	set(CUDA_PROPAGATE_HOST_FLAGS OFF)
-	set(CUDA_NVCC_FLAGS -arch=sm_61;-O3;-G;-g;-std=c++14)#根据具体GPU性能更改算力参数
-	link_directories($ENV{CUDA_PATH}/lib/x64)
-    set(WITH_UDPPARSERGPU ON CACHE BOOL "Build UdpParserGpu code")
-else(${CUDA_FOUND})
-	MESSAGE(STATUS "cuda not found!")
-endif(${CUDA_FOUND})
-
 set(CMAKE_BUILD_TYPE ON)
 
 # Add each module's entry
@@ -60,18 +44,6 @@ if(WITH_UDPPARSER)
         UdpParser
         ./
     ) 
-    if(WITH_UDPPARSERGPU)
-        add_library(udpParserGpu_lib 
-            UdpParserGpu/src/udp_parser_gpu_kernel.cu
-            UdpParserGpu/src/udp1_4_parser_gpu.cu
-            )
-        target_link_libraries(udpParserGpu_lib
-            udpParser_lib)
-        target_include_directories(udpParserGpu_lib PUBLIC   
-            UdpParserGpu/include
-            UdpParserGpu/src
-            UdpParserGpu)
-    endif(WITH_UDPPARSERGPU)
 endif(WITH_UDPPARSER)
 
 if(WITH_PTCCLIENT)
@@ -143,10 +115,6 @@ if (WITH_LIDARLIB)
         source_lib
         ptcClient_lib
         ${CMAKE_THREAD_LIBS_INIT})
-    if(WITH_UDPPARSERGPU)
-        target_link_libraries(lidar_lib
-            udpParserGpu_lib)
-    endif(WITH_UDPPARSERGPU)
     set_target_properties(lidar_lib
         PROPERTIES CXX_STANDARD_REQUIRED TRUE CXX_STANDARD 14)
     target_include_directories(lidar_lib PUBLIC   
@@ -155,19 +123,3 @@ if (WITH_LIDARLIB)
     )
 endif(WITH_LIDARLIB)
 
-install(TARGETS
-  log_lib
-  platutils_lib
-  ptcClient_lib
-  source_lib
-  udpParser_lib
-  lidar_lib
-  DESTINATION lib
-)
-
-if(WITH_UDPPARSERGPU)
-  install(TARGETS
-    udpParserGpu_lib
-    DESTINATION lib
-  )
-endif()

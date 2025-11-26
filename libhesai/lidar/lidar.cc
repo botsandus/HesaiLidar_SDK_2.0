@@ -36,13 +36,11 @@ using namespace hesai::lidar;
 template <typename T_Point>
 Lidar<T_Point>::Lidar() {
   udp1_4parser_ = std::make_shared<Udp1_4Parser<T_Point>>();
-  pcap_saver_ = std::make_shared<PcapSaver>();
+  // pcap_saver_ = std::make_shared<PcapSaver>();
   frame_.resetMalloc(kMaxPacketNumPerFrame, 256);
-  is_record_pcap_ = false;
+  // is_record_pcap_ = false;
   running_ = true;
   init_running = true;
-  udp_thread_running_ = true;
-  parser_thread_running_ = true;
   handle_buffer_size_ = kPacketBufferSize;
   std::fill(init_finish_, init_finish_ + TotalStatus, false);
 }
@@ -51,8 +49,6 @@ template <typename T_Point>
 Lidar<T_Point>::~Lidar() {
   running_ = false;
   init_running = false;
-  udp_thread_running_ = false;
-  parser_thread_running_ = false;
   if (recieve_packet_thread_ptr_) {
     recieve_packet_thread_ptr_->join();
     recieve_packet_thread_ptr_.reset();
@@ -78,26 +74,20 @@ int Lidar<T_Point>::Init(const DriverParam& param) {
     /***************************Init source****************************************/
     udp_port_ = param.input_param.udp_port;
     if (param.input_param.source_type == 2) {
-      int packet_interval = 10;
-      source_ = std::make_shared<PcapSource>(param.input_param.pcap_path, packet_interval);
-      if(source_->Open() == false) {
-        init_finish_[FailInit] = true;
-        return -1;
-      }
+      LogError("PCAP parser not supported");
+      init_finish_[FailInit] = true;
+      return -1;
     }
-    else if(param.input_param.source_type == 4){
+    else if(param.input_param.source_type == 4) {
       LogFatal("Serial source not supported");
       init_finish_[FailInit] = true;
       return -1;
     }
-    parser_thread_running_ = param.decoder_param.enable_parser_thread;
-    udp_thread_running_ = param.decoder_param.enable_udp_thread;
     if (param.decoder_param.socket_buffer_size > 0) {
       source_->SetSocketBufferSize(param.decoder_param.socket_buffer_size);
     }
 
     frame_.fParam.Init(param);
-    SetThreadNum(param.decoder_param.thread_num);
     /********************************************************************************/
     if (param.input_param.source_type == 1 && param.input_param.is_use_ptc) {
       ptc_client_ = std::make_shared<PtcClient>(param.input_param.device_ip_address
@@ -140,6 +130,7 @@ int Lidar<T_Point>::Init(const DriverParam& param) {
     default:
       break;
     }
+    LoadFiretimesFile(param.input_param.firetimes_path);
     init_finish_[PointCloudParse] = true;
     LogDebug("finish 2: The angle calibration file is finished loading");
     /********************************************************************************/
@@ -159,21 +150,6 @@ void Lidar<T_Point>::PopOnePacket() {
 }
 
 template <typename T_Point>
-int Lidar<T_Point>::StartRecordPcap(std::string record_path) {
-  pcap_saver_->SetPcapPath(record_path);
-  EnableRecordPcap(true);
-  pcap_saver_->Save();
-  return 0;
-}
-
-template <typename T_Point>
-int Lidar<T_Point>::StopRecordPcap() {
-  EnableRecordPcap(false);
-  pcap_saver_->close();
-  return 0;
-}
-
-template <typename T_Point>
 int Lidar<T_Point>::LoadCorrectionForUdpParser() {
   if (ptc_client_ == nullptr) return -1;
   u8Array_t sData;
@@ -190,23 +166,6 @@ int Lidar<T_Point>::LoadCorrectionForUdpParser() {
     return -1;
   }
   return 0;
-}
-
-template <typename T_Point>
-void Lidar<T_Point>::EnableRecordPcap(bool bRecord) {
-  is_record_pcap_ = bRecord;
-}
-
-template <typename T_Point>
-int Lidar<T_Point>::SaveUdpPacket(const std::string &record_path,
-                              const UdpFrame_t &packets, int port) {
-  return pcap_saver_->Save(record_path, packets, port);
-}
-
-template <typename T_Point>
-int Lidar<T_Point>::SaveUdpPacket(const std::string &record_path,
-                              const UdpFrameArray_t &packets, int port) {
-  return pcap_saver_->Save(record_path, packets, port);
 }
 
 template <typename T_Point>
@@ -232,62 +191,12 @@ template <typename T_Point>
 int Lidar<T_Point>::LoadCorrectionString(const char *correction_string, const int len) {
   return udp1_4parser_->LoadCorrectionString(correction_string, len);
 }
-
 template <typename T_Point>
-void Lidar<T_Point>::RecieveUdpThread() {
-  if(!udp_thread_running_) return;
-  // uint32_t u32StartTime = GetMicroTickCount();
-  LogInfo("Lidar::Recieve Udp Thread start to run");
-#ifdef _MSC_VER
-  SetThreadPriorityWin(THREAD_PRIORITY_TIME_CRITICAL);
-#else
-  SetThreadPriority(SCHED_FIFO, SHED_FIFO_PRIORITY_MEDIUM);
-#endif
-  while (running_) {
-    if (!source_) {
-      std::this_thread::sleep_for(std::chrono::microseconds(1000));
-      continue;
-    }
-    while(origin_packets_buffer_.full() && running_) std::this_thread::sleep_for(std::chrono::microseconds(1000));
-    if(running_ == false) break;
-
-    UdpPacket* udp_packet = origin_packets_buffer_.get_back_next_ptr();
-    int len = source_->Receive(*udp_packet, kBufSize);
-    if (len == -1) {
-      std::this_thread::sleep_for(std::chrono::microseconds(1000));
-      continue;
-    }
-    switch (len) {
-      case GPS_PACKET_LEN:
-        break;
-      default :
-        if (len > 0) {
-          udp_packet->packet_len = static_cast<uint16_t>(len);
-          origin_packets_buffer_.push_back_ptr();
-        }
-        break;
-    }
-    if (udp_packet->packet_len > 0 && is_record_pcap_) {
-        pcap_saver_->Dump(udp_packet->buffer, udp_packet->packet_len, udp_port_);
-    }
-  }
+void Lidar<T_Point>::LoadFiretimesFile(const std::string path) {
+  udp1_4parser_->LoadFiretimesFile(path);
   return;
 }
 
-template <typename T_Point>
-void Lidar<T_Point>::SetThreadNum(int nThreadNum) {
-  running_ = false;
-
-  if (recieve_packet_thread_ptr_ != nullptr) {
-    recieve_packet_thread_ptr_->join();
-    recieve_packet_thread_ptr_.reset();
-  }
-
-  running_ = true;
-
-  recieve_packet_thread_ptr_ =
-      std::make_shared<std::thread>(std::bind(&Lidar::RecieveUdpThread, this)); 
-}
 
 template <typename T_Point>
 bool Lidar<T_Point>::IsPlayEnded()

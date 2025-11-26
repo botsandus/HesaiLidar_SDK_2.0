@@ -87,6 +87,8 @@ typedef struct DecoderParam
   int fov_end = -1;
   bool distance_correction_flag = false;
   uint32_t socket_buffer_size = 0;
+  std::string channel_fov_filter_path = "";  // correction/config/channel_fov_filter.txt
+  std::string multi_fov_filter_ranges = "";  // multiple fov filter ranges, for all channels
 } DecoderParam;
 
 ///< The LiDAR input parameter
@@ -99,7 +101,7 @@ typedef struct InputParam
   std::string multicast_ip_address = "";  
   uint16_t udp_port = 2368;   
   uint16_t ptc_port = 9347;
-  bool is_use_ptc = false;
+  bool is_use_ptc = true;
   ///< serial port and baudrate
   std::string pcap_path = "Your pcap file path";  ///< Absolute path of pcap file
   std::string correction_file_path = "Your correction file path";   ///< Path of angle calibration files(angle.csv).Only used for internal debugging.
@@ -116,7 +118,7 @@ typedef struct InputParam
 
   std::string ros_recv_correction_topic = NULL_TOPIC;
   std::string ros_recv_packet_topic = NULL_TOPIC;
-
+  double ptp_utc_tai_offset = 0;
 
 } InputParam;
 

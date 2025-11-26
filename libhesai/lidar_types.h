@@ -45,7 +45,9 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <array>
 #include <cmath>  
 #include <fstream>  
+#include <map>
 #include "driver_param.h"
+#include "logger.h"
 namespace hesai
 {
 namespace lidar
@@ -116,6 +118,18 @@ struct LidarPointXYZICRT
     double timestamp;  
 };
 
+struct LidarPointXYZICRTT   // gpu not support
+{
+    float x; 
+    float y;             
+    float z;             
+    uint8_t intensity;  
+    uint8_t confidence;  
+    uint16_t ring;
+    uint32_t timeSecond;
+    uint32_t timeNanosecond;
+};
+
 struct LidarPointXYZAIW
 {
     float x; 
@@ -129,7 +143,8 @@ struct LidarPointXYZAIW
 struct LidarDecodeConfig {
     int fov_start;
     int fov_end;
-
+    std::map<int, std::vector<std::pair<int, int>>> channel_fov_filter;
+    std::vector<std::pair<int, int>> multi_fov_filter_ranges;
     LidarDecodeConfig() {
       fov_start = -1;
       fov_end = -1;
@@ -253,6 +268,121 @@ struct FrameDecodeParam {
     config.fov_end = param.decoder_param.fov_end;
     transform = param.decoder_param.transform_param;
     use_cuda = param.use_gpu;
+    parse_channel_fov_filter_path(param.decoder_param.channel_fov_filter_path, config.channel_fov_filter);
+    parse_multi_fov_filter_path(param.decoder_param.multi_fov_filter_ranges, config.multi_fov_filter_ranges);
+  }
+  int parse_channel_fov_filter_path(std::string file, std::map<int, std::vector<std::pair<int, int>>>& channel_fov_filter) {
+    if (file == "") return -1;
+    if (!std::ifstream(file).good()) {
+      LogError("channel fov file does not exist: %s", file.c_str());
+      return -1;
+    }
+    std::ifstream infile(file);
+    if (!infile.is_open()) {
+      LogError("Failed to open channel fov filter file: %s", file.c_str());
+      return -1;
+    }
+
+    std::string line;
+    while (std::getline(infile, line)) {
+      if (line.empty() || line[0] == '#') continue; // Skip empty lines or comments
+
+      size_t colon_pos = line.find(':');
+      if (colon_pos == std::string::npos) continue;
+
+      int channel = std::stoi(line.substr(0, colon_pos));
+      std::string ranges_str = line.substr(colon_pos + 1);
+
+      std::vector<std::pair<int, int>> ranges;
+      size_t start = 0;
+      size_t end = ranges_str.find(';');
+
+      while (end != std::string::npos) {
+        std::string range_part = ranges_str.substr(start, end - start);
+        size_t bracket_open = range_part.find('[');
+        size_t comma = range_part.find(',');
+        size_t bracket_close = range_part.find(']');
+
+        if (bracket_open != std::string::npos && comma != std::string::npos && bracket_close != std::string::npos) {
+          int low = std::stoi(range_part.substr(bracket_open + 1, comma - bracket_open - 1));
+          int high = std::stoi(range_part.substr(comma + 1, bracket_close - comma - 1));
+          ranges.emplace_back(low, high);
+        }
+
+        start = end + 1;
+        end = ranges_str.find(';', start);
+      }
+
+      // Handle last range
+      std::string range_part = ranges_str.substr(start);
+      size_t bracket_open = range_part.find('[');
+      size_t comma = range_part.find(',');
+      size_t bracket_close = range_part.find(']');
+
+      if (bracket_open != std::string::npos && comma != std::string::npos && bracket_close != std::string::npos) {
+        int low = std::stoi(range_part.substr(bracket_open + 1, comma - bracket_open - 1));
+        int high = std::stoi(range_part.substr(comma + 1, bracket_close - comma - 1));
+        ranges.emplace_back(low, high);
+      }
+
+      channel_fov_filter[channel] = ranges;
+    }
+
+    infile.close();
+    //遍历打印channel_fov_filter
+    for (const auto& entry : channel_fov_filter) {
+      int channel = entry.first;
+      const std::vector<std::pair<int, int>>& ranges = entry.second;
+
+      std::string channel_info = "Channel: " + std::to_string(channel) + ", Ranges: ";
+      for (const auto& range : ranges) {
+          channel_info += "[" + std::to_string(range.first) + ", " + std::to_string(range.second) + "] ";
+      }
+      LogInfo(channel_info.c_str());
+    }
+    return 0;
+  }
+  int parse_multi_fov_filter_path(std::string ranges_str, std::vector<std::pair<int, int>>& ranges) {
+    if (ranges_str == "") return -1;
+    size_t start = 0;
+    size_t end = ranges_str.find(';');
+
+    while (end != std::string::npos) {
+      std::string range_part = ranges_str.substr(start, end - start);
+      size_t bracket_open = range_part.find('[');
+      size_t comma = range_part.find(',');
+      size_t bracket_close = range_part.find(']');
+
+      if (bracket_open != std::string::npos && comma != std::string::npos && bracket_close != std::string::npos) {
+        int low = std::stoi(range_part.substr(bracket_open + 1, comma - bracket_open - 1));
+        int high = std::stoi(range_part.substr(comma + 1, bracket_close - comma - 1));
+        ranges.emplace_back(low, high);
+      }
+
+      start = end + 1;
+      end = ranges_str.find(';', start);
+    }
+
+    // Handle last range
+    std::string range_part = ranges_str.substr(start);
+    size_t bracket_open = range_part.find('[');
+    size_t comma = range_part.find(',');
+    size_t bracket_close = range_part.find(']');
+
+    if (bracket_open != std::string::npos && comma != std::string::npos && bracket_close != std::string::npos) {
+      int low = std::stoi(range_part.substr(bracket_open + 1, comma - bracket_open - 1));
+      int high = std::stoi(range_part.substr(comma + 1, bracket_close - comma - 1));
+      ranges.emplace_back(low, high);
+    }
+    
+    std::string ranges_info = "";
+    //遍历打印channel_fov_filter
+    for (const auto& range : ranges) {
+      ranges_info += "[" + std::to_string(range.first) + ", " + std::to_string(range.second) + "] ";
+    }
+    LogInfo(ranges_info.c_str());
+    
+    return 0;
   }
 };
 #pragma pack(pop)
