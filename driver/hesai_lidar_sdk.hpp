@@ -182,8 +182,8 @@ public:
           double end_timestamp = 0;
           get_timestamp(lidar_ptr_->frame_.points[0], beg_timestamp);
           get_timestamp(lidar_ptr_->frame_.points[lidar_ptr_->frame_.points_num - 1], end_timestamp);
-          LogInfo("frame:%d points:%u packet:%u start time:%lf end time:%lf", lidar_ptr_->frame_.frame_index, lidar_ptr_->frame_.points_num, 
-                        lidar_ptr_->frame_.packet_num, beg_timestamp, end_timestamp) ;
+          // LogInfo("frame:%d points:%u packet:%u start time:%lf end time:%lf", lidar_ptr_->frame_.frame_index, lidar_ptr_->frame_.points_num,
+          //               lidar_ptr_->frame_.packet_num, beg_timestamp, end_timestamp) ;
           //publish point cloud topic
           if(point_cloud_cb_) point_cloud_cb_(lidar_ptr_->frame_);
 
