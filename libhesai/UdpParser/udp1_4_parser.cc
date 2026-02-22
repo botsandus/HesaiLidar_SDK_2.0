@@ -34,6 +34,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef UDP1_4_PARSER_CC_
 #define UDP1_4_PARSER_CC_
 #include "udp1_4_parser.h"
+#include <limits>
 using namespace hesai::lidar;
 
 template<typename T_Point>
@@ -336,10 +337,17 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
       // if (this->IsChannelFovFilter(azimuth / kAllFineResolutionInt, j, frame.fParam) == 1) continue;
       
       
-      float xyDistance = distance * cos_all_angle_[(elevation)];
-      float y = xyDistance * cos_all_angle_[(azimuth)];
-      float x = xyDistance * sin_all_angle_[(azimuth)];
-      float z = distance * sin_all_angle_[(elevation)];
+      float x, y, z;
+      if (distance < 0.001f) {
+        x = std::numeric_limits<float>::quiet_NaN();
+        y = std::numeric_limits<float>::quiet_NaN();
+        z = std::numeric_limits<float>::quiet_NaN();
+      } else {
+        float xyDistance = distance * cos_all_angle_[(elevation)];
+        y = xyDistance * cos_all_angle_[(azimuth)];
+        x = xyDistance * sin_all_angle_[(azimuth)];
+        z = distance * sin_all_angle_[(elevation)];
+      }
       // TransformPoint(x, y, z, frame.fParam.transform);
       // int32_t ns_offset = 0;
       // if (get_firetime_file_) ns_offset = block_ns_offset + firetime_correction_[j] * 1000;
