@@ -130,6 +130,11 @@ int Lidar<T_Point>::Init(const DriverParam& param) {
     default:
       break;
     }
+    if (param.input_param.require_correction && !udp1_4parser_->isSetCorrectionSucc()) {
+      LogFatal("---Angle correction failed to load and require_correction is set; aborting driver initialisation.---");
+      init_finish_[FailInit] = true;
+      return -1;
+    }
     LoadFiretimesFile(param.input_param.firetimes_path);
     init_finish_[PointCloudParse] = true;
     LogDebug("finish 2: The angle calibration file is finished loading");

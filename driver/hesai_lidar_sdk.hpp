@@ -137,13 +137,22 @@ public:
 
   // start process thread
   void Start() {
+    // When correction is mandatory (require_correction), defer launching the
+    // parse thread until the angle-calibration phase has completed
+    // (PointCloudParse) rather than as soon as basic init is done
+    // (FaultMessParse). This lets a failed correction load abort start-up
+    // (FailInit) before any mis-calibrated cloud is published.
+    const int lidar_ready_status =
+        param_.input_param.require_correction ? PointCloudParse : FaultMessParse;
     while(1) {
-      if ((source_type_ == DATA_FROM_LIDAR && lidar_ptr_->init_finish_[FaultMessParse]) || lidar_ptr_->init_finish_[AllInitFinish]) {
+      // Check for an aborted init (e.g. correction load failed) before
+      // launching the parse thread, so we never start on a failed driver.
+      if (lidar_ptr_->init_finish_[FailInit]) break;
+      if ((source_type_ == DATA_FROM_LIDAR && lidar_ptr_->init_finish_[lidar_ready_status]) || lidar_ptr_->init_finish_[AllInitFinish]) {
         runing_thread_ptr_ = new std::thread(std::bind(&HesaiLidarSdk::Run, this));
         break;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      if (lidar_ptr_->init_finish_[FailInit]) break;
     }
   }
 

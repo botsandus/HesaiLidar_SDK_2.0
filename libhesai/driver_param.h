@@ -106,6 +106,11 @@ typedef struct InputParam
   std::string pcap_path = "Your pcap file path";  ///< Absolute path of pcap file
   std::string correction_file_path = "Your correction file path";   ///< Path of angle calibration files(angle.csv).Only used for internal debugging.
   std::string firetimes_path = "Your firetime file path";  ///< Path of firetime files(angle.csv).
+  ///< When true, abort driver initialisation if the angle correction fails to
+  ///< load (from both PTC and the correction file), so no mis-calibrated point
+  ///< cloud is ever published. Default false preserves the legacy behaviour of
+  ///< starting regardless.
+  bool require_correction = false;
 
   bool send_packet_ros;
   bool send_point_cloud_ros;
