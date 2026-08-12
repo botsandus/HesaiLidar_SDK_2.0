@@ -81,11 +81,17 @@ public:
       LogWarning("-------- param setup not to use GPU !!! --------");
       }
       gpu_parser_ptr_ = new Udp1_4ParserGpu<T_Point>(lidar_ptr_->frame_.maxPackerPerFrame, lidar_ptr_->frame_.maxPointPerPacket);
-      if (lidar_ptr_->GetUdpParser()->isSetCorrectionSucc()) {
-        gpu_parser_ptr_->LoadCorrectionStruct(lidar_ptr_->GetUdpParser()->getStruct(CORRECTION_STRUCT));
-      }
-      if (lidar_ptr_->GetUdpParser()->isSetFiretimesSucc()) {
-        gpu_parser_ptr_->LoadFiretimesStruct(lidar_ptr_->GetUdpParser()->getStruct(FIRETIME_STRUCT));
+      // Only the v1.4 parser has a GPU counterpart; GetUdpParser() is null when
+      // a v6.1 (PandarXT) lidar_type selected the CPU-only parser.
+      if (lidar_ptr_->GetUdpParser() == nullptr) {
+        LogWarning("-------- GPU decode is only available for the v1.4 (JT128) parser --------");
+      } else {
+        if (lidar_ptr_->GetUdpParser()->isSetCorrectionSucc()) {
+          gpu_parser_ptr_->LoadCorrectionStruct(lidar_ptr_->GetUdpParser()->getStruct(CORRECTION_STRUCT));
+        }
+        if (lidar_ptr_->GetUdpParser()->isSetFiretimesSucc()) {
+          gpu_parser_ptr_->LoadFiretimesStruct(lidar_ptr_->GetUdpParser()->getStruct(FIRETIME_STRUCT));
+        }
       }
 #else 
       lidar_ptr_->frame_.fParam.use_cuda = false;

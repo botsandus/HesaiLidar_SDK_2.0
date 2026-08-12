@@ -33,8 +33,26 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <chrono>
 using namespace hesai::lidar;
 
+// Mirrors upstream's udp_parser.h lidar_type dispatch: the XT-S family maps to
+// the XTM1 variant, the XT32M2X to XTM2. Anything else (including the empty
+// default) stays on the v1.4 parser.
+template <typename T_Point>
+std::string Lidar<T_Point>::ResolveXtVariant(const std::string &lidar_type) {
+  if (lidar_type == "XT32M2X" || lidar_type == "PandarXTM") {
+    return STR_XTM2;
+  }
+  if (lidar_type == "PandarXT" || lidar_type == "PandarXT32" ||
+      lidar_type == "PandarXT-32" || lidar_type == "PandarXT-16" ||
+      lidar_type == "PandarXT16" || lidar_type == "XT16") {
+    return STR_XTM1;
+  }
+  return "";
+}
+
 template <typename T_Point>
 Lidar<T_Point>::Lidar() {
+  // Default to the legacy v1.4 parser; Init() swaps it for the v6.1 parser if
+  // lidar_type asks for one.
   udp1_4parser_ = std::make_shared<Udp1_4Parser<T_Point>>();
   // pcap_saver_ = std::make_shared<PcapSaver>();
   frame_.resetMalloc(kMaxPacketNumPerFrame, 256);
@@ -100,9 +118,22 @@ int Lidar<T_Point>::Init(const DriverParam& param) {
     init_finish_[FaultMessParse] = true;
     LogDebug("finish 0: The basic initialisation is complete");
     
-    /***************************Init decoder****************************************/   
-    udp1_4parser_->SetPcapPlay(param.input_param.source_type);
-    udp1_4parser_->SetFrameAzimuth(param.decoder_param.frame_start_azimuth);
+    /***************************Init decoder****************************************/
+    const std::string xt_variant = ResolveXtVariant(param.input_param.lidar_type);
+    if (!xt_variant.empty()) {
+      udp1_4parser_.reset();
+      udp6_1parser_ = std::make_shared<Udp6_1Parser<T_Point>>(xt_variant);
+    } else if (!param.input_param.lidar_type.empty()) {
+      LogWarning("unrecognised lidar_type '%s', falling back to the v1.4 (JT128) parser",
+                 param.input_param.lidar_type.c_str());
+    }
+    if (udp6_1parser_) {
+      udp6_1parser_->SetPcapPlay(param.input_param.source_type);
+      udp6_1parser_->SetFrameAzimuth(param.decoder_param.frame_start_azimuth);
+    } else {
+      udp1_4parser_->SetPcapPlay(param.input_param.source_type);
+      udp1_4parser_->SetFrameAzimuth(param.decoder_param.frame_start_azimuth);
+    }
     switch (param.input_param.source_type)
     {
     case 1:
@@ -130,7 +161,9 @@ int Lidar<T_Point>::Init(const DriverParam& param) {
     default:
       break;
     }
-    if (param.input_param.require_correction && !udp1_4parser_->isSetCorrectionSucc()) {
+    const bool correction_ok = udp6_1parser_ ? udp6_1parser_->isSetCorrectionSucc()
+                                             : udp1_4parser_->isSetCorrectionSucc();
+    if (param.input_param.require_correction && !correction_ok) {
       LogFatal("---Angle correction failed to load and require_correction is set; aborting driver initialisation.---");
       init_finish_[FailInit] = true;
       return -1;
@@ -163,42 +196,50 @@ int Lidar<T_Point>::LoadCorrectionForUdpParser() {
     return -1;
   }
   correction_string_ = sData;
-  if (udp1_4parser_) {
+  if (udp6_1parser_) {
+    return udp6_1parser_->LoadCorrectionString(
+        (char *)sData.data(), sData.size());
+  } else if (udp1_4parser_) {
     return udp1_4parser_->LoadCorrectionString(
         (char *)sData.data(), sData.size());
   } else {
     LogError("udp_parser_ nullptr");
     return -1;
   }
-  return 0;
 }
 
 template <typename T_Point>
 int Lidar<T_Point>::DecodePacket(LidarDecodedFrame<T_Point> &frame, const UdpPacket& udp_packet) {
+  if (udp6_1parser_) return udp6_1parser_->DecodePacket(frame, udp_packet);
   return udp1_4parser_->DecodePacket(frame, udp_packet);
-} 
+}
 
 template <typename T_Point>
 int Lidar<T_Point>::LoadCorrectionFromROSbag() {
-
+  if (udp6_1parser_) {
+    return udp6_1parser_->LoadCorrectionString(
+        (char *)correction_string_.data(), correction_string_.size());
+  }
   return udp1_4parser_->LoadCorrectionString(
         (char *)correction_string_.data(), correction_string_.size());
-  return 0;
 }
 
 template <typename T_Point>
 void Lidar<T_Point>::LoadCorrectionFile(const std::string correction_path) {
-  udp1_4parser_->LoadCorrectionFile(correction_path);
+  if (udp6_1parser_) udp6_1parser_->LoadCorrectionFile(correction_path);
+  else udp1_4parser_->LoadCorrectionFile(correction_path);
   return;
 }
 
 template <typename T_Point>
 int Lidar<T_Point>::LoadCorrectionString(const char *correction_string, const int len) {
+  if (udp6_1parser_) return udp6_1parser_->LoadCorrectionString(correction_string, len);
   return udp1_4parser_->LoadCorrectionString(correction_string, len);
 }
 template <typename T_Point>
 void Lidar<T_Point>::LoadFiretimesFile(const std::string path) {
-  udp1_4parser_->LoadFiretimesFile(path);
+  if (udp6_1parser_) udp6_1parser_->LoadFiretimesFile(path);
+  else udp1_4parser_->LoadFiretimesFile(path);
   return;
 }
 

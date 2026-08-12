@@ -37,6 +37,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <time.h>
 #include "lidar_types.h"
 #include "udp1_4_parser.h"
+#include "udp6_1_parser.h"
 #include "pcap_source.h"
 #include "blocking_ring.h"
 #include "blocking_ptr_ring.h"
@@ -109,7 +110,13 @@ public:
   BlockingPtrRing<UdpPacket, kPacketBufferSize> origin_packets_buffer_;
   std::shared_ptr<Source> source_;
 private:
+  // Exactly one of these is non-null, chosen in Init() from
+  // param.input_param.lidar_type. Empty lidar_type keeps the v1.4 (JT128)
+  // parser that this fork was built around, so existing configs are unchanged.
   std::shared_ptr<Udp1_4Parser<T_Point>> udp1_4parser_;
+  std::shared_ptr<Udp6_1Parser<T_Point>> udp6_1parser_;
+  // Maps a lidar_type string onto the v6.1 variant tag, or "" for the v1.4 path.
+  static std::string ResolveXtVariant(const std::string &lidar_type);
   uint16_t udp_port_;
   // recieve udp data thread, this function will recieve udp data in while(),exit when variable running_ is false
   void RecieveUdpThread();

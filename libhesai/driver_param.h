@@ -112,6 +112,12 @@ typedef struct InputParam
   ///< starting regardless.
   bool require_correction = false;
 
+  ///< Selects the UDP protocol parser. Empty (the default) keeps the legacy
+  ///< JT128 / protocol v1.4 path, so existing configs are unaffected.
+  ///< "XT32M2X" or "PandarXTM"                       -> v6.1 parser, XTM2 variant
+  ///< "PandarXT", "PandarXT32"/"PandarXT-32", "XT16" -> v6.1 parser, XTM1 variant
+  std::string lidar_type = "";
+
   bool send_packet_ros;
   bool send_point_cloud_ros;
   std::string frame_id;
