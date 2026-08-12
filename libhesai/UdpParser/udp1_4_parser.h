@@ -151,12 +151,18 @@ class Udp1_4Parser {
   void SetPcapPlay(int source_type);
   // set frame azimuth
   void SetFrameAzimuth(float frame_start_azimuth);
+  // Rebuild the per-beam geometry cache; only re-runs when the motor speed or
+  // rotation direction changes. See the note on the cache members below.
+  void RebuildBeamCache(float speed, int rotation_flag);
   void CircleRevise(int &angle);
   void TransformPoint(float& x, float& y, float& z, const TransformParam& transform);
   // crc
   void CRCInit();
   uint32_t CRCCalc(const uint8_t *bytes, int len, int zeros_num);
   // compute optical center correction
+  // NOTE: superseded in the decode path by the exact per-beam geometry below,
+  // which does the same correction without rounding onto the 0.01 deg grid.
+  // Kept for API compatibility; no longer called when decoding.
   void GetDistanceCorrection(LidarOpticalCenter optical_center, int &azimuth, int &elevation, float &distance, DistanceCorrectionType type);
   // determine whether to frame based on azimuth
   bool IsNeedFrameSplit(uint16_t azimuth, FrameDecodeParam &param);
@@ -177,6 +183,29 @@ class Udp1_4Parser {
   int32_t last_last_azimuth_;
   float cos_all_angle_[CIRCLE];
   float sin_all_angle_[CIRCLE];
+
+  // ---- exact per-beam geometry -------------------------------------------
+  // This SDK generation quantises every angle onto a 0.01 deg integer grid
+  // (kFineResolutionInt == 1) before looking up cos_all_angle_/sin_all_angle_.
+  // The packet azimuth is already an exact integer count of 0.01 deg, so the
+  // only quantisation actually being inflicted is on the per-channel
+  // corrections. Those are fixed once the correction file (and, for firetime,
+  // the motor speed) is known, so precompute their sin/cos exactly and compose
+  // with the column azimuth by angle addition instead. Costs ~1 KB and is
+  // cheaper than the table lookups it replaces.
+  //
+  // chan_* is the azimuth/elevation correction ONLY -- deliberately excluding
+  // firetime, because the vendor's optical-centre correction is expressed in
+  // that frame. fire_* is the separate firetime rotation.
+  float chan_sin_el_[DEFAULT_MAX_LASER_NUM];
+  float chan_cos_el_[DEFAULT_MAX_LASER_NUM];
+  float chan_sin_az_[DEFAULT_MAX_LASER_NUM];
+  float chan_cos_az_[DEFAULT_MAX_LASER_NUM];
+  float fire_sin_[DEFAULT_MAX_LASER_NUM];
+  float fire_cos_[DEFAULT_MAX_LASER_NUM];
+  bool beam_cache_valid_;
+  float beam_cache_speed_;
+  int beam_cache_rot_sign_;
   // synchronization
   bool first_packet_;
   uint64_t last_host_timestamp_;

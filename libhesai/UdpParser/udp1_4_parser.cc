@@ -52,10 +52,43 @@ Udp1_4Parser<T_Point>::Udp1_4Parser() {
   last_last_azimuth_ = 0;
   crc_initialized = false;
   get_correction_file_ = false;
+  beam_cache_valid_ = false;
+  beam_cache_speed_ = 0.f;
+  beam_cache_rot_sign_ = 0;
+  for (int j = 0; j < DEFAULT_MAX_LASER_NUM; ++j) {
+    chan_sin_el_[j] = 0.f; chan_cos_el_[j] = 1.f;
+    chan_sin_az_[j] = 0.f; chan_cos_az_[j] = 1.f;
+    fire_sin_[j] = 0.f; fire_cos_[j] = 1.f;
+  }
   for (int i = 0; i < CIRCLE; ++i) {
     sin_all_angle_[i] = std::sin(i * 2 * M_PI / CIRCLE);
     cos_all_angle_[i] = std::cos(i * 2 * M_PI / CIRCLE);
   }
+}
+
+// Precompute the fixed part of every beam's direction, exactly. Constant for a
+// given correction file + motor speed, so this runs once at startup and again
+// only when the speed or rotation direction changes -- never per point.
+template<typename T_Point>
+void Udp1_4Parser<T_Point>::RebuildBeamCache(float speed, int rotation_flag) {
+  const double kDeg2Rad = M_PI / 180.0;
+  const int sign = (rotation_flag > 0) ? 1 : -1;
+  for (int j = 0; j < DEFAULT_MAX_LASER_NUM; ++j) {
+    const double el = correction.elevation[j] * kDeg2Rad;
+    const double az = correction.azimuth[j] * kDeg2Rad;
+    chan_sin_el_[j] = static_cast<float>(std::sin(el));
+    chan_cos_el_[j] = static_cast<float>(std::cos(el));
+    chan_sin_az_[j] = static_cast<float>(std::sin(az));
+    chan_cos_az_[j] = static_cast<float>(std::cos(az));
+    // firetime_correction_ is pre-scaled at load time by 6E-6 *
+    // kAllFineResolutionInt, i.e. it is already in units of 0.01 deg per RPM.
+    const double fire_deg = sign * firetime_correction_[j] * speed / kAllFineResolutionFloat;
+    fire_sin_[j] = static_cast<float>(std::sin(fire_deg * kDeg2Rad));
+    fire_cos_[j] = static_cast<float>(std::cos(fire_deg * kDeg2Rad));
+  }
+  beam_cache_valid_ = true;
+  beam_cache_speed_ = speed;
+  beam_cache_rot_sign_ = sign;
 }
 
 template<typename T_Point>
@@ -170,6 +203,7 @@ int Udp1_4Parser<T_Point>::LoadCorrectionString(const char *correction_content, 
     }
     this->correction.hash = hash;
     this->get_correction_file_ = true;
+    beam_cache_valid_ = false;   // corrections changed -> per-beam geometry is stale
   } catch (const std::exception &e) {
     LogFatal("load correction error: %s", e.what());
     this->get_correction_file_ = false;
@@ -211,6 +245,7 @@ void Udp1_4Parser<T_Point>::LoadFiretimesFile(const std::string firetimes_path) 
       throw std::invalid_argument("Open firetime file failed");
     }
     this->get_firetime_file_ = true;
+    beam_cache_valid_ = false;   // firetimes changed -> per-beam geometry is stale
     LogInfo("Open firetime file success!");
   } catch (const std::exception &e) {
     LogError("load firetimes error: %s", e.what());
@@ -305,6 +340,10 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   }
   float dist_unit = pHeader->GetDistUnit();
   float speed = pTail->GetMotorSpeed() * 0.1;
+  const int rot_sign = (frame.fParam.rotation_flag > 0) ? 1 : -1;
+  if (!beam_cache_valid_ || speed != beam_cache_speed_ || rot_sign != beam_cache_rot_sign_) {
+    RebuildBeamCache(speed, frame.fParam.rotation_flag);
+  }
   for (int i = 0; i < frame.block_num; i++) {
     // int32_t block_ns_offset = OTHER_BLOCK_NS_OFFSET2 * int((pHeader->GetBlockNum() - i - 1) / (pTail->GetReturnMode() < RETURN_MODE_MULTI ? 1 : 2));
     pAzimuth =
@@ -312,41 +351,68 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
             (const unsigned char *)pHeader + sizeof(HS_LIDAR_HEADER_ME_V4) + 
             (sizeof(HS_LIDAR_BODY_AZIMUTH_ME_V4) + unitSize * pHeader->GetLaserNum()) * i);
     u16Azimuth = pAzimuth->GetAzimuth();
+    // Column azimuth, evaluated exactly: u16Azimuth is an integer count of
+    // 0.01 deg on the wire, so this carries the sensor's own resolution and
+    // introduces no quantisation of its own.
+    const double col_rad = u16Azimuth * (0.01 * M_PI / 180.0);
+    const float sin_col = static_cast<float>(std::sin(col_rad));
+    const float cos_col = static_cast<float>(std::cos(col_rad));
     for (int j = 0; j < frame.laser_num; j++) {
-      const HS_LIDAR_BODY_CHN_UNIT_ME_V4* pChnUnit = 
+      const HS_LIDAR_BODY_CHN_UNIT_ME_V4* pChnUnit =
           reinterpret_cast<const HS_LIDAR_BODY_CHN_UNIT_ME_V4 *>(
-              (const unsigned char *)pAzimuth + sizeof(HS_LIDAR_BODY_AZIMUTH_ME_V4) + 
+              (const unsigned char *)pAzimuth + sizeof(HS_LIDAR_BODY_AZIMUTH_ME_V4) +
               unitSize * j);
-      int elevation = 0;
-      int azimuth = u16Azimuth * kFineResolutionInt;
       float distance = static_cast<float>(pChnUnit->GetDistance() * dist_unit);
-      if (get_firetime_file_) {
-        azimuth += (frame.fParam.rotation_flag > 0 ? 1 : -1) * firetime_correction_[j] * speed;
-      }
-      if (get_correction_file_) {
-        int azimuth_coll = correction.int_azimuth[j];
-        int elevation_corr = correction.int_elevation[j];
-        if (frame.fParam.distance_correction_flag) {
-          GetDistanceCorrection(optical_center, azimuth_coll, elevation_corr, distance, OpticalCenter);
+
+      // Fixed part of this beam's direction, exact (see RebuildBeamCache).
+      float sin_el = chan_sin_el_[j], cos_el = chan_cos_el_[j];
+      float sin_az = chan_sin_az_[j], cos_az = chan_cos_az_[j];
+
+      if (get_correction_file_ && frame.fParam.distance_correction_flag && distance > 0.09f) {
+        // OpticalCenter variant: the geometric-centre point is d*t + o, and it
+        // replaces BOTH the direction and the range. Taking sin/cos straight
+        // off that vector avoids the atan/asin-then-round round trip.
+        const float tx = cos_el * sin_az;
+        const float ty = cos_el * cos_az;
+        const float tz = sin_el;
+        const float px = distance * tx + optical_center.x;
+        const float py = distance * ty + optical_center.y;
+        const float pz = distance * tz + optical_center.z;
+        const float dg = std::sqrt(px * px + py * py + pz * pz);
+        if (dg > 1e-6f) {
+          float s = pz / dg;
+          s = (s > 1.f) ? 1.f : ((s < -1.f) ? -1.f : s);
+          sin_el = s;
+          cos_el = std::sqrt(std::max(0.f, 1.f - s * s));
+          const float hyp = std::sqrt(px * px + py * py);
+          if (hyp > 1e-9f) { sin_az = px / hyp; cos_az = py / hyp; }
+          distance = dg;
         }
-        elevation = elevation_corr;
-        azimuth += azimuth_coll;
-      } 
-      CircleRevise(azimuth);
-      CircleRevise(elevation);
-      // if (this->IsChannelFovFilter(azimuth / kAllFineResolutionInt, j, frame.fParam) == 1) continue;
-      
-      
+      }
+
+      // Total azimuth = column + firetime + beam correction, by angle
+      // addition. Exact; replaces the integer add + CircleRevise + LUT.
+      float s1 = sin_az, c1 = cos_az;
+      if (get_firetime_file_) {
+        const float fs = fire_sin_[j], fc = fire_cos_[j];
+        const float ns = s1 * fc + c1 * fs;
+        const float nc = c1 * fc - s1 * fs;
+        s1 = ns; c1 = nc;
+      }
+      const float sin_tot = sin_col * c1 + cos_col * s1;
+      const float cos_tot = cos_col * c1 - sin_col * s1;
+      // if (this->IsChannelFovFilter(...) == 1) continue;   // see header note
+
       float x, y, z;
       if (distance < 0.001f) {
         x = std::numeric_limits<float>::quiet_NaN();
         y = std::numeric_limits<float>::quiet_NaN();
         z = std::numeric_limits<float>::quiet_NaN();
       } else {
-        float xyDistance = distance * cos_all_angle_[(elevation)];
-        y = xyDistance * cos_all_angle_[(azimuth)];
-        x = xyDistance * sin_all_angle_[(azimuth)];
-        z = distance * sin_all_angle_[(elevation)];
+        const float xyDistance = distance * cos_el;
+        y = xyDistance * cos_tot;
+        x = xyDistance * sin_tot;
+        z = distance * sin_el;
       }
       // TransformPoint(x, y, z, frame.fParam.transform);
       // int32_t ns_offset = 0;
