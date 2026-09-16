@@ -242,7 +242,9 @@ struct FrameDecodeParam {
   bool enable_packet_timeloss_tool_;
   bool packet_timeloss_tool_continue_;
   bool use_cuda;
-  uint8_t noise_level_filter;  // drop points with noiseLevel >= this (64 = off)
+  // Drop points with noiseLevel >= this (64 = off). Atomic: the ROS node
+  // rewrites it live from a parameter callback while the parser thread reads it.
+  std::atomic<uint8_t> noise_level_filter;
   FrameDecodeParam() {
     use_timestamp_type = 0;
     noise_level_filter = 63;

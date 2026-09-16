@@ -347,7 +347,7 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   // 0.2-0.5 m short with reflectivity ~0) with 63. Dropping them here keeps
   // them out of every downstream consumer; 64 disables the gate.
   const bool has_weight_factor = hasWeightFactor(pHeader->m_u8Status);
-  const uint8_t noise_level_filter = frame.fParam.noise_level_filter;
+  const uint8_t noise_level_filter = frame.fParam.noise_level_filter.load(std::memory_order_relaxed);
   if (!beam_cache_valid_ || speed != beam_cache_speed_ || rot_sign != beam_cache_rot_sign_) {
     RebuildBeamCache(speed, frame.fParam.rotation_flag);
   }
