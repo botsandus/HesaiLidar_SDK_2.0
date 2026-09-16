@@ -341,6 +341,13 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   float dist_unit = pHeader->GetDistUnit();
   float speed = pTail->GetMotorSpeed() * 0.1;
   const int rot_sign = (frame.fParam.rotation_flag > 0) ? 1 : -1;
+  // Sensor-side quality gate. The JT128 weightFactor byte carries a 6-bit
+  // noiseLevel (0 = clean .. 63 = worst); the lidar marks its weak edge
+  // returns (e.g. beams grazing the rim of an overhead fixture, reported
+  // 0.2-0.5 m short with reflectivity ~0) with 63. Dropping them here keeps
+  // them out of every downstream consumer; 64 disables the gate.
+  const bool has_weight_factor = hasWeightFactor(pHeader->m_u8Status);
+  const uint8_t noise_level_filter = frame.fParam.noise_level_filter;
   if (!beam_cache_valid_ || speed != beam_cache_speed_ || rot_sign != beam_cache_rot_sign_) {
     RebuildBeamCache(speed, frame.fParam.rotation_flag);
   }
@@ -363,6 +370,9 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
               (const unsigned char *)pAzimuth + sizeof(HS_LIDAR_BODY_AZIMUTH_ME_V4) +
               unitSize * j);
       float distance = static_cast<float>(pChnUnit->GetDistance() * dist_unit);
+      if (has_weight_factor && (pChnUnit->reserved[0] & 0x3F) >= noise_level_filter) {
+        distance = 0.f;  // emitted as a no-return (NaN) so the organised layout is kept
+      }
 
       // Fixed part of this beam's direction, exact (see RebuildBeamCache).
       float sin_el = chan_sin_el_[j], cos_el = chan_cos_el_[j];

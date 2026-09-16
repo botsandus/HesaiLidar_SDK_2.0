@@ -86,6 +86,12 @@ typedef struct DecoderParam
   int fov_start = -1;
   int fov_end = -1;
   bool distance_correction_flag = false;
+  ///< Drop returns whose sensor-reported noiseLevel (low 6 bits of the JT128
+  ///< per-point weightFactor byte, 0 = clean .. 63 = worst) is >= this value.
+  ///< 63 drops only the returns the lidar itself marks as maximally noisy
+  ///< (weak edge returns, ~0.25 % of points); 64 disables the filter.
+  ///< Only UDP v1.4 (JT128) packets carry the byte; other formats are unaffected.
+  int noise_level_filter = 63;
   uint32_t socket_buffer_size = 0;
   std::string channel_fov_filter_path = "";  // correction/config/channel_fov_filter.txt
   std::string multi_fov_filter_ranges = "";  // multiple fov filter ranges, for all channels

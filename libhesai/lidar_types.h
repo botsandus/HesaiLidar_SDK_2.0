@@ -242,8 +242,10 @@ struct FrameDecodeParam {
   bool enable_packet_timeloss_tool_;
   bool packet_timeloss_tool_continue_;
   bool use_cuda;
+  uint8_t noise_level_filter;  // drop points with noiseLevel >= this (64 = off)
   FrameDecodeParam() {
     use_timestamp_type = 0;
+    noise_level_filter = 63;
     pcap_time_synchronization = false;
     distance_correction_flag = false;
     xt_spot_correction = false;
@@ -264,6 +266,10 @@ struct FrameDecodeParam {
     use_timestamp_type = param.decoder_param.use_timestamp_type;
     pcap_time_synchronization = param.decoder_param.pcap_play_synchronization;
     distance_correction_flag = param.decoder_param.distance_correction_flag;
+    {
+      int nl = param.decoder_param.noise_level_filter;
+      noise_level_filter = static_cast<uint8_t>(nl < 0 ? 0 : (nl > 64 ? 64 : nl));
+    }
     config.fov_start = param.decoder_param.fov_start;
     config.fov_end = param.decoder_param.fov_end;
     transform = param.decoder_param.transform_param;
