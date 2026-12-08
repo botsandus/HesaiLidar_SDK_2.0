@@ -80,6 +80,10 @@ void Udp1_4Parser<T_Point>::RebuildBeamCache(float speed, int rotation_flag) {
     chan_cos_el_[j] = static_cast<float>(std::cos(el));
     chan_sin_az_[j] = static_cast<float>(std::sin(az));
     chan_cos_az_[j] = static_cast<float>(std::cos(az));
+    // Horizontal part of the unit direction, as the float products the decoder
+    // used to form for every point.
+    chan_dir_x_[j] = chan_cos_el_[j] * chan_sin_az_[j];
+    chan_dir_y_[j] = chan_cos_el_[j] * chan_cos_az_[j];
     // firetime_correction_ is pre-scaled at load time by 6E-6 *
     // kAllFineResolutionInt, i.e. it is already in units of 0.01 deg per RPM.
     const double fire_deg = sign * firetime_correction_[j] * speed / kAllFineResolutionFloat;
@@ -351,6 +355,10 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   if (!beam_cache_valid_ || speed != beam_cache_speed_ || rot_sign != beam_cache_rot_sign_) {
     RebuildBeamCache(speed, frame.fParam.rotation_flag);
   }
+  // The same for every point of the packet.
+  const double packet_timestamp =
+      double(frame.sensor_timestamp[frame.packet_num]) / kMicrosecondToSecond;
+  const bool correct_distance = get_correction_file_ && frame.fParam.distance_correction_flag;
   for (int i = 0; i < frame.block_num; i++) {
     // int32_t block_ns_offset = OTHER_BLOCK_NS_OFFSET2 * int((pHeader->GetBlockNum() - i - 1) / (pTail->GetReturnMode() < RETURN_MODE_MULTI ? 1 : 2));
     pAzimuth =
@@ -374,55 +382,48 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
         distance = 0.f;  // emitted as a no-return (NaN) so the organised layout is kept
       }
 
-      // Fixed part of this beam's direction, exact (see RebuildBeamCache).
-      float sin_el = chan_sin_el_[j], cos_el = chan_cos_el_[j];
-      float sin_az = chan_sin_az_[j], cos_az = chan_cos_az_[j];
-
-      if (get_correction_file_ && frame.fParam.distance_correction_flag && distance > 0.09f) {
-        // OpticalCenter variant: the geometric-centre point is d*t + o, and it
-        // replaces BOTH the direction and the range. Taking sin/cos straight
-        // off that vector avoids the atan/asin-then-round round trip.
-        const float tx = cos_el * sin_az;
-        const float ty = cos_el * cos_az;
-        const float tz = sin_el;
-        const float px = distance * tx + optical_center.x;
-        const float py = distance * ty + optical_center.y;
-        const float pz = distance * tz + optical_center.z;
-        const float dg = std::sqrt(px * px + py * py + pz * pz);
-        if (dg > 1e-6f) {
-          float s = pz / dg;
-          s = (s > 1.f) ? 1.f : ((s < -1.f) ? -1.f : s);
-          sin_el = s;
-          cos_el = std::sqrt(std::max(0.f, 1.f - s * s));
-          const float hyp = std::sqrt(px * px + py * py);
-          if (hyp > 1e-9f) { sin_az = px / hyp; cos_az = py / hyp; }
-          distance = dg;
+      // The point before the column's rotation: the beam's fixed direction (see
+      // RebuildBeamCache) times the range, moved by the optical centre when that
+      // correction applies (OpticalCenter variant: the geometric-centre point is
+      // d*t + o, and it replaces both the direction and the range).
+      //
+      // The corrected point is used as it is. Turning it into a range and the
+      // sin/cos of two angles, to multiply them back together below, cost three
+      // square roots and three divisions per point for the same x, y, z.
+      float hx = distance * chan_dir_x_[j];
+      float hy = distance * chan_dir_y_[j];
+      float hz = distance * chan_sin_el_[j];
+      bool valid = !(distance < 0.001f);
+      if (correct_distance && distance > 0.09f) {
+        const float px = hx + optical_center.x;
+        const float py = hy + optical_center.y;
+        const float pz = hz + optical_center.z;
+        const float dg2 = px * px + py * py + pz * pz;
+        if (dg2 > 1e-12f) {
+          hx = px; hy = py; hz = pz;
+          valid = !(dg2 < 1e-6f);
         }
       }
 
-      // Total azimuth = column + firetime + beam correction, by angle
-      // addition. Exact; replaces the integer add + CircleRevise + LUT.
-      float s1 = sin_az, c1 = cos_az;
+      // Total azimuth = column + firetime + beam correction: the beam correction
+      // is in (hx, hy) already, the other two are rotations about z.
       if (get_firetime_file_) {
         const float fs = fire_sin_[j], fc = fire_cos_[j];
-        const float ns = s1 * fc + c1 * fs;
-        const float nc = c1 * fc - s1 * fs;
-        s1 = ns; c1 = nc;
+        const float rx = hx * fc + hy * fs;
+        const float ry = hy * fc - hx * fs;
+        hx = rx; hy = ry;
       }
-      const float sin_tot = sin_col * c1 + cos_col * s1;
-      const float cos_tot = cos_col * c1 - sin_col * s1;
       // if (this->IsChannelFovFilter(...) == 1) continue;   // see header note
 
       float x, y, z;
-      if (distance < 0.001f) {
+      if (!valid) {
         x = std::numeric_limits<float>::quiet_NaN();
         y = std::numeric_limits<float>::quiet_NaN();
         z = std::numeric_limits<float>::quiet_NaN();
       } else {
-        const float xyDistance = distance * cos_el;
-        y = xyDistance * cos_tot;
-        x = xyDistance * sin_tot;
-        z = distance * sin_el;
+        x = sin_col * hy + cos_col * hx;
+        y = cos_col * hy - sin_col * hx;
+        z = hz;
       }
       // TransformPoint(x, y, z, frame.fParam.transform);
       // int32_t ns_offset = 0;
@@ -434,9 +435,9 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
       set_y(ptinfo, y);
       set_z(ptinfo, z);
       set_intensity(ptinfo, pChnUnit->GetReflectivity());
-      set_timestamp(ptinfo, double(frame.sensor_timestamp[frame.packet_num]) / kMicrosecondToSecond);
+      set_timestamp(ptinfo, packet_timestamp);
       set_ring(ptinfo, j);
-      if (hasWeightFactor(pHeader->m_u8Status)) set_weightFactor(ptinfo, pChnUnit->reserved[0]);
+      if (has_weight_factor) set_weightFactor(ptinfo, pChnUnit->reserved[0]);
       // set_timeSecond(ptinfo, every_timestamp / kNanosecondToSecondInt);
       // set_timeNanosecond(ptinfo, every_timestamp % kNanosecondToSecondInt);
       frame.points_num++;

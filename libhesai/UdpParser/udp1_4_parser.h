@@ -201,6 +201,8 @@ class Udp1_4Parser {
   float chan_cos_el_[DEFAULT_MAX_LASER_NUM];
   float chan_sin_az_[DEFAULT_MAX_LASER_NUM];
   float chan_cos_az_[DEFAULT_MAX_LASER_NUM];
+  float chan_dir_x_[DEFAULT_MAX_LASER_NUM];   // cos(el) * sin(az)
+  float chan_dir_y_[DEFAULT_MAX_LASER_NUM];   // cos(el) * cos(az)
   float fire_sin_[DEFAULT_MAX_LASER_NUM];
   float fire_cos_[DEFAULT_MAX_LASER_NUM];
   bool beam_cache_valid_;
