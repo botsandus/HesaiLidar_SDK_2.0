@@ -73,17 +73,25 @@ template<typename T_Point>
 void Udp1_4Parser<T_Point>::RebuildBeamCache(float speed, int rotation_flag) {
   const double kDeg2Rad = M_PI / 180.0;
   const int sign = (rotation_flag > 0) ? 1 : -1;
+  // The beams' own directions only change with the correction and firetime
+  // files (which clear beam_cache_valid_). The firetime rotation also follows
+  // the motor speed, which the lidar reports a little differently several times
+  // a scan: that part alone is redone then.
+  if (!beam_cache_valid_) {
+    for (int j = 0; j < DEFAULT_MAX_LASER_NUM; ++j) {
+      const double el = correction.elevation[j] * kDeg2Rad;
+      const double az = correction.azimuth[j] * kDeg2Rad;
+      chan_sin_el_[j] = static_cast<float>(std::sin(el));
+      chan_cos_el_[j] = static_cast<float>(std::cos(el));
+      chan_sin_az_[j] = static_cast<float>(std::sin(az));
+      chan_cos_az_[j] = static_cast<float>(std::cos(az));
+      // Horizontal part of the unit direction, as the float products the decoder
+      // used to form for every point.
+      chan_dir_x_[j] = chan_cos_el_[j] * chan_sin_az_[j];
+      chan_dir_y_[j] = chan_cos_el_[j] * chan_cos_az_[j];
+    }
+  }
   for (int j = 0; j < DEFAULT_MAX_LASER_NUM; ++j) {
-    const double el = correction.elevation[j] * kDeg2Rad;
-    const double az = correction.azimuth[j] * kDeg2Rad;
-    chan_sin_el_[j] = static_cast<float>(std::sin(el));
-    chan_cos_el_[j] = static_cast<float>(std::cos(el));
-    chan_sin_az_[j] = static_cast<float>(std::sin(az));
-    chan_cos_az_[j] = static_cast<float>(std::cos(az));
-    // Horizontal part of the unit direction, as the float products the decoder
-    // used to form for every point.
-    chan_dir_x_[j] = chan_cos_el_[j] * chan_sin_az_[j];
-    chan_dir_y_[j] = chan_cos_el_[j] * chan_cos_az_[j];
     // firetime_correction_ is pre-scaled at load time by 6E-6 *
     // kAllFineResolutionInt, i.e. it is already in units of 0.01 deg per RPM.
     const double fire_deg = sign * firetime_correction_[j] * speed / kAllFineResolutionFloat;
