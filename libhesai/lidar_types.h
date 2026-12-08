@@ -395,6 +395,28 @@ struct FrameDecodeParam {
 };
 #pragma pack(pop)
 
+// An organised cloud a parser may fill when a scan ends, in place of
+// LidarDecodedFrame::points. It is laid out the way the ROS driver publishes a
+// scan, so that the driver has nothing left to rewrite: one row per laser and
+// one column per firing, row after row, each point being
+//   x, y, z, intensity (float32), ring (uint16), t (uint32)
+// with t the nanoseconds since the first point of the scan.
+//
+// Whoever owns the vector sets `cloud`, `rows` and `cols` between two scans. A
+// parser that supports it (the v1.4 one, JT128) holds the first columns of the
+// scan, up to `cols` of them, in a compact form as their packets come in, and
+// when the scan is complete appends them to `cloud` as rows x cols_written
+// points. The columns after those, and all of them with another parser or
+// another laser count, go to `points` as before, at their usual index.
+struct OrganizedCloudTarget {
+    static constexpr uint32_t kPointStep = 22;
+    std::vector<uint8_t>* cloud = nullptr;  // null: not in use. Appended to: reserve it
+    uint32_t rows = 0;           // lasers per column
+    uint32_t cols = 0;           // most columns taken
+    uint32_t cols_written = 0;   // columns of the current scan held for, then written to, `cloud`
+    double time_offset = 0.0;    // seconds added to the sensor time ahead of working out t
+};
+
 template <typename PointT>
 class LidarDecodedFrame
 {
@@ -453,7 +475,9 @@ class LidarDecodedFrame
         per_points_num = 0;
         scan_complete = false;
         frame_index++;
+        organized.cols_written = 0;
     }
+    OrganizedCloudTarget organized;
     uint32_t getPointSize() {
       return sizeof(PointT);
     }

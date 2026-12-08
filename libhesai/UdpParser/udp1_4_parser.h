@@ -206,6 +206,30 @@ class Udp1_4Parser {
   float fire_sin_[DEFAULT_MAX_LASER_NUM];
   float fire_cos_[DEFAULT_MAX_LASER_NUM];
   bool beam_cache_valid_;
+  // What is held of a scan for an OrganizedCloudTarget until the scan ends (see
+  // DecodeOrganizedScan). held_cols_ columns, the first held_cols_ of the scan.
+  static constexpr uint32_t kMaxHeldFire = 64;
+  bool held_active_ = false;            // the columns of this scan are still being held
+  uint32_t held_rows_ = 0;              // lasers per column
+  uint32_t held_cap_ = 0;               // columns there is room for
+  uint32_t held_cols_ = 0;
+  std::vector<uint32_t> held_units_;    // rows x cap, row after row: range (16 bits, 0 once
+                                        // gated as noise) | reflectivity << 16
+  std::vector<float> held_sin_, held_cos_, held_dist_unit_;   // per column
+  std::vector<double> held_time_;       // per column: time of its packet, s
+  // The firetime rotation changes with the motor speed within a scan: entry k
+  // (sin of each laser, then cos) is the one of the columns from held_fire_col_[k].
+  std::vector<float> held_fire_;
+  uint32_t held_fire_col_[kMaxHeldFire + 1];
+  uint32_t held_fire_count_ = 0;
+  uint64_t held_fire_generation_ = 0;
+  uint64_t beam_cache_generation_ = 0;  // counts RebuildBeamCache
+  // Scratch of the row being decoded.
+  std::vector<float> row_dist_, row_fire_sin_, row_fire_cos_, row_x_, row_y_, row_z_;
+  std::vector<uint32_t> row_t_ns_;
+  std::vector<uint8_t> row_points_;
+  void BeginOrganizedScan(OrganizedCloudTarget& target, uint32_t laser_num);
+  void DecodeOrganizedScan(LidarDecodedFrame<T_Point>& frame);
   float beam_cache_speed_;
   int beam_cache_rot_sign_;
   // synchronization

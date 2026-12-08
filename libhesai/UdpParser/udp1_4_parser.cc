@@ -35,6 +35,9 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define UDP1_4_PARSER_CC_
 #include "udp1_4_parser.h"
 #include <limits>
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <immintrin.h>
+#endif
 using namespace hesai::lidar;
 
 template<typename T_Point>
@@ -69,6 +72,235 @@ Udp1_4Parser<T_Point>::Udp1_4Parser() {
 // Precompute the fixed part of every beam's direction, exactly. Constant for a
 // given correction file + motor speed, so this runs once at startup and again
 // only when the speed or rotation direction changes -- never per point.
+// x, y, z of one laser over the columns of a scan, from its ranges.
+//
+// The maths of the per-packet decode (see DecodePacket_true), laid the other way
+// round: the beam is the same along a row, the column azimuth and the firetime
+// rotation change. There is no branch on the data, a no-return or an uncorrected
+// range is a select, and the same single-precision operations are done in the
+// same order whatever the width, so the 1, 4 and 8 column versions give the bits
+// of the per-packet decode.
+namespace jt128_decode {
+
+struct RowConstants {
+  float dir_x, dir_y, sin_el;   // of the laser: cos(el)*sin(az), cos(el)*cos(az), sin(el)
+  float oc_x, oc_y, oc_z;       // optical centre
+  bool correct_distance;
+  bool use_firetime;
+  const float* fire_sin;        // per column
+  const float* fire_cos;
+  const float* sin_col;
+  const float* cos_col;
+};
+
+typedef void (*RowXyzFn)(const float* dist, int n, const RowConstants& c,
+                         float* x, float* y, float* z);
+
+inline void RowXyzScalar(const float* dist, int n, const RowConstants& c,
+                         float* x, float* y, float* z) {
+  const float kNaN = std::numeric_limits<float>::quiet_NaN();
+  for (int i = 0; i < n; i++) {
+    const float distance = dist[i];
+    float hx = distance * c.dir_x;
+    float hy = distance * c.dir_y;
+    float hz = distance * c.sin_el;
+    const float px = hx + c.oc_x;
+    const float py = hy + c.oc_y;
+    const float pz = hz + c.oc_z;
+    const float dg2 = px * px + py * py + pz * pz;
+    const bool corrected = c.correct_distance && distance > 0.09f && dg2 > 1e-12f;
+    if (corrected) { hx = px; hy = py; hz = pz; }
+    const bool valid = corrected ? !(dg2 < 1e-6f) : !(distance < 0.001f);
+    if (c.use_firetime) {
+      const float fs = c.fire_sin[i], fc = c.fire_cos[i];
+      const float rx = hx * fc + hy * fs;
+      const float ry = hy * fc - hx * fs;
+      hx = rx; hy = ry;
+    }
+    x[i] = valid ? c.sin_col[i] * hy + c.cos_col[i] * hx : kNaN;
+    y[i] = valid ? c.cos_col[i] * hy - c.sin_col[i] * hx : kNaN;
+    z[i] = valid ? hz : kNaN;
+  }
+}
+
+#if defined(__x86_64__) && defined(__GNUC__)
+// The same, 4 columns (SSE2, part of every x86-64) or 8 columns (AVX2, picked at
+// run time) at a time. Neither enables FMA: a fused multiply-add would round
+// differently from the scalar code.
+#define HESAI_JT128_SELECT(P, mask, a, b) P##or_ps(P##and_ps(mask, a), P##andnot_ps(mask, b))
+#define HESAI_JT128_CMP__mm_(a, b, sse, avx) sse(a, b)
+#define HESAI_JT128_CMP__mm256_(a, b, sse, avx) _mm256_cmp_ps(a, b, avx)
+#define HESAI_JT128_GT(P, a, b) HESAI_JT128_CMP_##P(a, b, _mm_cmpgt_ps, _CMP_GT_OQ)
+#define HESAI_JT128_NLT(P, a, b) HESAI_JT128_CMP_##P(a, b, _mm_cmpnlt_ps, _CMP_NLT_UQ)
+#define HESAI_JT128_ALL_ONES(P) HESAI_JT128_GT(P, P##set1_ps(1.f), P##setzero_ps())
+#define HESAI_JT128_ROW_XYZ(NAME, TARGET, W, V, P)                                               \
+  __attribute__((target(TARGET)))                                                                 \
+  inline void NAME(const float* dist, int n, const RowConstants& c,                               \
+                   float* x, float* y, float* z) {                                                \
+    const V dir_x = P##set1_ps(c.dir_x), dir_y = P##set1_ps(c.dir_y);                             \
+    const V sin_el = P##set1_ps(c.sin_el);                                                        \
+    const V oc_x = P##set1_ps(c.oc_x), oc_y = P##set1_ps(c.oc_y), oc_z = P##set1_ps(c.oc_z);      \
+    const V nan = P##set1_ps(std::numeric_limits<float>::quiet_NaN());                            \
+    const V correct = c.correct_distance ? HESAI_JT128_ALL_ONES(P) : P##setzero_ps();             \
+    int i = 0;                                                                                    \
+    for (; i + W <= n; i += W) {                                                                  \
+      const V d = P##loadu_ps(dist + i);                                                          \
+      V hx = P##mul_ps(d, dir_x);                                                                 \
+      V hy = P##mul_ps(d, dir_y);                                                                 \
+      V hz = P##mul_ps(d, sin_el);                                                                \
+      const V px = P##add_ps(hx, oc_x), py = P##add_ps(hy, oc_y), pz = P##add_ps(hz, oc_z);       \
+      const V dg2 = P##add_ps(P##add_ps(P##mul_ps(px, px), P##mul_ps(py, py)), P##mul_ps(pz, pz)); \
+      const V corrected = P##and_ps(correct, P##and_ps(                                           \
+        HESAI_JT128_GT(P, d, P##set1_ps(0.09f)), HESAI_JT128_GT(P, dg2, P##set1_ps(1e-12f))));    \
+      hx = HESAI_JT128_SELECT(P, corrected, px, hx);                                              \
+      hy = HESAI_JT128_SELECT(P, corrected, py, hy);                                              \
+      hz = HESAI_JT128_SELECT(P, corrected, pz, hz);                                              \
+      const V valid = HESAI_JT128_SELECT(P, corrected,                                            \
+        HESAI_JT128_NLT(P, dg2, P##set1_ps(1e-6f)), HESAI_JT128_NLT(P, d, P##set1_ps(0.001f)));   \
+      if (c.use_firetime) {                                                                       \
+        const V fs = P##loadu_ps(c.fire_sin + i), fc = P##loadu_ps(c.fire_cos + i);               \
+        const V rx = P##add_ps(P##mul_ps(hx, fc), P##mul_ps(hy, fs));                             \
+        const V ry = P##sub_ps(P##mul_ps(hy, fc), P##mul_ps(hx, fs));                             \
+        hx = rx; hy = ry;                                                                         \
+      }                                                                                           \
+      const V sin_col = P##loadu_ps(c.sin_col + i), cos_col = P##loadu_ps(c.cos_col + i);         \
+      const V vx = P##add_ps(P##mul_ps(sin_col, hy), P##mul_ps(cos_col, hx));                     \
+      const V vy = P##sub_ps(P##mul_ps(cos_col, hy), P##mul_ps(sin_col, hx));                     \
+      P##storeu_ps(x + i, HESAI_JT128_SELECT(P, valid, vx, nan));                                 \
+      P##storeu_ps(y + i, HESAI_JT128_SELECT(P, valid, vy, nan));                                 \
+      P##storeu_ps(z + i, HESAI_JT128_SELECT(P, valid, hz, nan));                                 \
+    }                                                                                             \
+    if (i < n) {                                                                                  \
+      RowConstants rest = c;                                                                      \
+      rest.fire_sin += i; rest.fire_cos += i; rest.sin_col += i; rest.cos_col += i;               \
+      RowXyzScalar(dist + i, n - i, rest, x + i, y + i, z + i);                                   \
+    }                                                                                             \
+  }
+HESAI_JT128_ROW_XYZ(RowXyzSse2, "sse2", 4, __m128, _mm_)
+HESAI_JT128_ROW_XYZ(RowXyzAvx2, "avx2", 8, __m256, _mm256_)
+#undef HESAI_JT128_ROW_XYZ
+#undef HESAI_JT128_ALL_ONES
+#undef HESAI_JT128_NLT
+#undef HESAI_JT128_GT
+#undef HESAI_JT128_CMP__mm256_
+#undef HESAI_JT128_CMP__mm_
+#undef HESAI_JT128_SELECT
+
+inline RowXyzFn PickRowXyz() {
+  return __builtin_cpu_supports("avx2") ? RowXyzAvx2 : RowXyzSse2;
+}
+#else
+inline RowXyzFn PickRowXyz() { return RowXyzScalar; }
+#endif
+
+}  // namespace jt128_decode
+
+// Start of a scan: takes the organised cloud to fill, if there is one that suits.
+template<typename T_Point>
+void Udp1_4Parser<T_Point>::BeginOrganizedScan(OrganizedCloudTarget& target, uint32_t laser_num) {
+  held_cols_ = 0;
+  held_fire_count_ = 0;
+  target.cols_written = 0;
+  held_active_ = target.cloud != nullptr && target.cols > 0 && target.rows == laser_num;
+  if (!held_active_ || (held_rows_ == target.rows && held_cap_ == target.cols)) return;
+  held_rows_ = target.rows;
+  held_cap_ = target.cols;
+  held_units_.resize(static_cast<size_t>(held_rows_) * held_cap_);
+  held_fire_.resize(static_cast<size_t>(kMaxHeldFire) * 2 * held_rows_);
+  for (auto* v : {&held_sin_, &held_cos_, &held_dist_unit_, &row_dist_, &row_fire_sin_,
+                  &row_fire_cos_, &row_x_, &row_y_, &row_z_}) {
+    v->resize(held_cap_);
+  }
+  held_time_.resize(held_cap_);
+  row_t_ns_.resize(held_cap_);
+  row_points_.resize(static_cast<size_t>(held_cap_) * OrganizedCloudTarget::kPointStep);
+}
+
+// End of a scan: decodes the held columns into the organised cloud.
+//
+// The cloud is 2.5 MB for a JT128 and its rows are 20 kB apart, so a column
+// written when its packet comes in lands one point per page of a buffer that is
+// not in the cache, and the buffer has to exist, zeroed, for the 100 ms of the
+// scan. What is held instead is the 4 bytes of each return, already laid row
+// after row (460 kB, which stays in the cache). The cloud is then built in one
+// go, one laser at a time over all the columns, appended front to back, and is
+// still warm when its subscriber reads it.
+//
+// The beam geometry and the optical centre are read here: a correction or
+// firetime file that changes during a scan (start-up) applies to the whole of
+// that scan, where the per-packet decode applies it from the next packet.
+template<typename T_Point>
+void Udp1_4Parser<T_Point>::DecodeOrganizedScan(LidarDecodedFrame<T_Point>& frame) {
+  static const jt128_decode::RowXyzFn row_xyz = jt128_decode::PickRowXyz();
+  OrganizedCloudTarget& target = frame.organized;
+  const uint32_t n = held_cols_;
+  held_cols_ = 0;
+  held_active_ = false;
+  if (n == 0 || target.cloud == nullptr) return;
+
+  // t of each column, as the ROS driver works it out from the point timestamps.
+  const double scan_start_s = held_time_[0] + target.time_offset;
+  for (uint32_t col = 0; col < n; col++) {
+    if (col > 0 && held_time_[col] == held_time_[col - 1]) {
+      row_t_ns_[col] = row_t_ns_[col - 1];
+      continue;
+    }
+    const double offset_s = (held_time_[col] + target.time_offset) - scan_start_s;
+    row_t_ns_[col] = (offset_s > 0.0) ? static_cast<uint32_t>(offset_s * 1e9) : 0u;
+  }
+
+  jt128_decode::RowConstants c;
+  c.oc_x = optical_center.x; c.oc_y = optical_center.y; c.oc_z = optical_center.z;
+  c.correct_distance = get_correction_file_ && frame.fParam.distance_correction_flag;
+  c.use_firetime = get_firetime_file_ && held_fire_count_ > 0;
+  c.fire_sin = row_fire_sin_.data();
+  c.fire_cos = row_fire_cos_.data();
+  c.sin_col = held_sin_.data();
+  c.cos_col = held_cos_.data();
+  held_fire_col_[held_fire_count_] = n;
+
+  const size_t row_bytes = static_cast<size_t>(n) * OrganizedCloudTarget::kPointStep;
+  target.cloud->clear();
+  target.cloud->reserve(row_bytes * held_rows_);
+  for (uint32_t j = 0; j < held_rows_; j++) {
+    const uint32_t* units = held_units_.data() + static_cast<size_t>(j) * held_cap_;
+    float* dist = row_dist_.data();
+    for (uint32_t col = 0; col < n; col++) {
+      dist[col] = static_cast<float>(static_cast<int>(units[col] & 0xFFFFu)) * held_dist_unit_[col];
+    }
+    if (c.use_firetime) {
+      for (uint32_t k = 0; k < held_fire_count_; k++) {
+        const float* fire = held_fire_.data() + static_cast<size_t>(k) * 2 * held_rows_;
+        const uint32_t end = std::min(held_fire_col_[k + 1], n);
+        std::fill(row_fire_sin_.begin() + held_fire_col_[k], row_fire_sin_.begin() + end, fire[j]);
+        std::fill(row_fire_cos_.begin() + held_fire_col_[k], row_fire_cos_.begin() + end, fire[held_rows_ + j]);
+      }
+    }
+    c.dir_x = chan_dir_x_[j];
+    c.dir_y = chan_dir_y_[j];
+    c.sin_el = chan_sin_el_[j];
+    row_xyz(dist, static_cast<int>(n), c, row_x_.data(), row_y_.data(), row_z_.data());
+
+    uint8_t* out = row_points_.data();
+    const float* x = row_x_.data();
+    const float* y = row_y_.data();
+    const float* z = row_z_.data();
+    const uint32_t* t_ns = row_t_ns_.data();
+    const uint16_t ring = static_cast<uint16_t>(j);
+    for (uint32_t col = 0; col < n; col++, out += OrganizedCloudTarget::kPointStep) {
+      const float intensity = static_cast<float>((units[col] >> 16) & 0xFFu);
+      memcpy(out, &x[col], 4);
+      memcpy(out + 4, &y[col], 4);
+      memcpy(out + 8, &z[col], 4);
+      memcpy(out + 12, &intensity, 4);
+      memcpy(out + 16, &ring, 2);
+      memcpy(out + 18, &t_ns[col], 4);
+    }
+    target.cloud->insert(target.cloud->end(), row_points_.data(), row_points_.data() + row_bytes);
+  }
+  target.cols_written = n;
+}
+
 template<typename T_Point>
 void Udp1_4Parser<T_Point>::RebuildBeamCache(float speed, int rotation_flag) {
   const double kDeg2Rad = M_PI / 180.0;
@@ -99,6 +331,7 @@ void Udp1_4Parser<T_Point>::RebuildBeamCache(float speed, int rotation_flag) {
     fire_cos_[j] = static_cast<float>(std::cos(fire_deg * kDeg2Rad));
   }
   beam_cache_valid_ = true;
+  beam_cache_generation_++;
   beam_cache_speed_ = speed;
   beam_cache_rot_sign_ = sign;
 }
@@ -344,7 +577,11 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
     last_last_azimuth_ = last_azimuth_;
     last_azimuth_ = u16Azimuth;
   }
-  if (frame.scan_complete) return 0;
+  if (frame.scan_complete) {
+    // The scan is handed over next: its held columns become the organised cloud.
+    DecodeOrganizedScan(frame);
+    return 0;
+  }
   if (frame.fParam.use_cuda) {
     memcpy(frame.jt128_buffer[frame.packet_num].data, udpPacket.buffer, 1100);
     frame.packet_num++;
@@ -367,6 +604,7 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
   const double packet_timestamp =
       double(frame.sensor_timestamp[frame.packet_num]) / kMicrosecondToSecond;
   const bool correct_distance = get_correction_file_ && frame.fParam.distance_correction_flag;
+  if (frame.points_num == 0) BeginOrganizedScan(frame.organized, frame.laser_num);
   for (int i = 0; i < frame.block_num; i++) {
     // int32_t block_ns_offset = OTHER_BLOCK_NS_OFFSET2 * int((pHeader->GetBlockNum() - i - 1) / (pTail->GetReturnMode() < RETURN_MODE_MULTI ? 1 : 2));
     pAzimuth =
@@ -380,6 +618,43 @@ int Udp1_4Parser<T_Point>::DecodePacket_true(LidarDecodedFrame<T_Point> &frame, 
     const double col_rad = u16Azimuth * (0.01 * M_PI / 180.0);
     const float sin_col = static_cast<float>(std::sin(col_rad));
     const float cos_col = static_cast<float>(std::cos(col_rad));
+    // Held for the organised cloud (see DecodeOrganizedScan): the first columns
+    // of the scan, as long as there is room for them.
+    const uint32_t col = frame.points_num / static_cast<uint32_t>(frame.laser_num);
+    if (held_active_ && col == held_cols_ && col < held_cap_ &&
+        (held_fire_count_ < kMaxHeldFire ||
+         held_fire_generation_ == beam_cache_generation_)) {
+      if (held_fire_count_ == 0 || held_fire_generation_ != beam_cache_generation_) {
+        float* fire = held_fire_.data() + static_cast<size_t>(held_fire_count_) * 2 * held_rows_;
+        memcpy(fire, fire_sin_, held_rows_ * sizeof(float));
+        memcpy(fire + held_rows_, fire_cos_, held_rows_ * sizeof(float));
+        held_fire_col_[held_fire_count_++] = col;
+        held_fire_generation_ = beam_cache_generation_;
+      }
+      held_sin_[col] = sin_col;
+      held_cos_[col] = cos_col;
+      held_dist_unit_[col] = dist_unit;
+      held_time_[col] = packet_timestamp;
+      const unsigned char* unit =
+          (const unsigned char *)pAzimuth + sizeof(HS_LIDAR_BODY_AZIMUTH_ME_V4);
+      uint32_t* held = held_units_.data() + col;
+      for (int j = 0; j < frame.laser_num; j++, unit += unitSize, held += held_cap_) {
+        const HS_LIDAR_BODY_CHN_UNIT_ME_V4* pChnUnit =
+            reinterpret_cast<const HS_LIDAR_BODY_CHN_UNIT_ME_V4 *>(unit);
+        uint32_t range = pChnUnit->GetDistance();
+        if (has_weight_factor && (pChnUnit->reserved[0] & 0x3F) >= noise_level_filter) {
+          range = 0;  // a no-return (NaN), as in the loop below
+        }
+        *held = range | (static_cast<uint32_t>(pChnUnit->GetReflectivity()) << 16);
+      }
+      // The scan's first timestamp is still read from the first point.
+      if (frame.points_num == 0) set_timestamp(frame.points[0], packet_timestamp);
+      frame.points_num += frame.laser_num;
+      held_cols_ = col + 1;
+      frame.organized.cols_written = held_cols_;
+      continue;
+    }
+    held_active_ = false;   // what is held stays the first columns of the scan
     for (int j = 0; j < frame.laser_num; j++) {
       const HS_LIDAR_BODY_CHN_UNIT_ME_V4* pChnUnit =
           reinterpret_cast<const HS_LIDAR_BODY_CHN_UNIT_ME_V4 *>(
