@@ -296,7 +296,11 @@ int TcpClient::Receive(uint8_t *u8Buf, uint32_t u32Len, int flags) {
       fcntl(m_tcpSock, F_SETFL, flags | O_NONBLOCK);  
 #endif 
     }
-    len = recv(m_tcpSock, (char*)u8Buf, u32Len, flags);
+    // 0xFF only asks for a read that does not wait (PtcClient::TcpFlushIn): passed on
+    // as recv flags it holds MSG_OOB, recv then fails with EINVAL and nothing is read,
+    // so an answer that came after its query timed out stayed in the socket and every
+    // later query read the answer of the one before
+    len = recv(m_tcpSock, (char*)u8Buf, u32Len, flags == 0xFF ? 0 : flags);
     if (len == 0 || (len == -1 && errno != EINTR && errno != EAGAIN &&
                      errno != EWOULDBLOCK)) {
       if (flags != 0xFF) {
